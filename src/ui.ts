@@ -329,7 +329,7 @@ export class CosSettingsTab extends PluginSettingTab {
     new Setting(root).setName('SecretKey').setDesc('已连接设备可留空沿用已存密钥。').addText(input => {
       input.inputEl.type = 'password'; input.inputEl.autocomplete = 'off'; input.setPlaceholder('只保存在 SecretStorage').onChange(value => { secret = value.trim(); });
     });
-    const status = root.createEl('p', { cls: 'cos-muted', text: '仅手动同步，空闲不访问云端。连接完成后点击“立即同步”传输笔记；单文件上限 50 MiB。' });
+    const status = root.createEl('p', { cls: 'cos-muted', text: '仅手动同步，空闲不访问云端。连接完成后点击“立即同步”传输笔记；单文件上限 100 MiB，传输期间请保持应用在前台。' });
     const controls = root.createDiv('cos-actions');
     action(controls, '检查连接', () => this.host.testConnection(draft, secret));
     action(controls, '建立新仓库（PC）', async () => {

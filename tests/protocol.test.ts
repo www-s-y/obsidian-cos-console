@@ -50,11 +50,11 @@ describe('路径、协议与异常保护', () => {
     await expect(b.engine.sync()).rejects.toThrow('校验失败'); expect(b.vault.text('笔记.md')).toBe('旧内容');
     remote.objects.set(`blobs/${contentHash}`, original); await b.engine.sync(); expect(b.vault.text('笔记.md')).toBe('新内容');
   });
-  it('大于 50 MiB 的附件明确阻止完成状态且不读取内容', async () => {
+  it('大于 100 MiB 的附件明确阻止完成状态且不读取内容', async () => {
     const c = await client(new MemoryStorage());
     c.vault.list = async () => [{ path: '超大.pdf', kind: 'file', size: MAX_FILE_SIZE + 1, mtime: 1 }];
     c.vault.read = async () => { throw new Error('不应读取超限文件'); };
-    await c.engine.sync(); expect(c.engine.status.phase).toBe('有待处理项目'); expect(c.engine.status.issues[0].message).toContain('50 MiB');
+    await c.engine.sync(); expect(c.engine.status.phase).toBe('有待处理项目'); expect(c.engine.status.issues[0].message).toContain('100 MiB');
   });
   it('排除配置、回收站和导出目录', async () => {
     const c = await client(new MemoryStorage());

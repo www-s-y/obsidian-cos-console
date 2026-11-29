@@ -1,5 +1,5 @@
 export const PROTOCOL = 1 as const;
-export const MAX_FILE_SIZE = 50 * 1024 * 1024;
+export const MAX_FILE_SIZE = 100 * 1024 * 1024;
 export const EXPORT_FOLDER = 'COS 本地导出';
 
 export interface Connection {

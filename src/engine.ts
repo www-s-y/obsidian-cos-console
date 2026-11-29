@@ -220,14 +220,14 @@ export class SyncEngine {
       if (baseline) seen.add(baseline.entityId);
       const invalid = pathError(entry.path);
       if (invalid) { this.issue(entry.path, invalid, entry.path); if (!baseline) uncertainMissing = true; continue; }
-      if (entry.size > MAX_FILE_SIZE) { this.issue(entry.path, '文件超过 50 MiB，尚未同步', entry.path); if (!baseline) uncertainMissing = true; continue; }
+      if (entry.size > MAX_FILE_SIZE) { this.issue(entry.path, '文件超过 100 MiB，尚未同步', entry.path); if (!baseline) uncertainMissing = true; continue; }
       if (baseline && !forceHash && !this.dirty.has(entry.path) && baseline.path === entry.path &&
           baseline.kind === entry.kind && baseline.size === entry.size && baseline.mtime === entry.mtime &&
           !this.graph.revisions.get(baseline.revisionId)!.deleted) continue;
       const dirtyVersion = this.dirty.get(entry.path);
       const bytes = entry.kind === 'file' ? await this.vault.read(entry.path) : undefined;
       const digest = bytes ? hash(bytes) : null;
-      if (bytes && bytes.byteLength > MAX_FILE_SIZE) { this.issue(entry.path, '读取时文件已超过 50 MiB，尚未同步', entry.path); continue; }
+      if (bytes && bytes.byteLength > MAX_FILE_SIZE) { this.issue(entry.path, '读取时文件已超过 100 MiB，尚未同步', entry.path); continue; }
       if (!baseline) {
         const candidates = (remotePaths.get(pathKey(entry.path)) ?? []).filter(r => r.kind === entry.kind);
         const matching = candidates.filter(r => !r.deleted && r.path === entry.path && r.hash === digest);
@@ -487,7 +487,7 @@ export class SyncEngine {
 
   diagnostics(): unknown {
     const report = {
-      插件版本: '0.1.1', 协议版本: PROTOCOL, 生成时间: new Date().toISOString(),
+      插件版本: '0.1.2', 协议版本: PROTOCOL, 生成时间: new Date().toISOString(),
       本地设备: this.db.device.id, 版本数量: this.graph.revisions.size,
       状态: { ...this.status, issues: this.status.issues.map(i => ({ 标识: hash(encode(i.path ?? i.key)), 信息: i.message })) },
       冲突: this.conflicts().map(c => ({ 标识: c.key, 原因: c.reason, 版本: c.revisions.map(r => ({ id: r.id, parents: r.parents, hash: r.hash, deleted: r.deleted })) })),

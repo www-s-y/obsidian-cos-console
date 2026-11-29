@@ -28,6 +28,7 @@ export class CosStorage implements ObjectStorage {
   private async request(method: 'GET' | 'HEAD' | 'PUT', key: string | null, query: Record<string, string> = {}, data?: Uint8Array, retryClock = true): Promise<HttpResponse> {
     const pathname = key === null ? '/' : '/' + this.root + key;
     const hostname = `${this.connection.bucket}.cos.${this.connection.region}.myqcloud.com`;
+    const timeoutMs = key?.startsWith('blobs/') && method !== 'HEAD' ? 600_000 : 30_000;
     const headers: Record<string, string> = { host: hostname };
     if (data) {
       headers['Content-Type'] = 'application/octet-stream';
@@ -37,7 +38,7 @@ export class CosStorage implements ObjectStorage {
     const now = Math.round((Date.now() + this.clockOffset) / 1000) - 1;
     const authorization = cosAuthorization({
       secretId: this.connection.secretId, secretKey: this.secretKey, method,
-      pathname, headers, query, keyTime: `${now};${now + 300}`,
+      pathname, headers, query, keyTime: `${now};${now + Math.max(300, timeoutMs / 1000)}`,
     });
     const queryString = Object.entries(query).map(([k, v]) => `${cosEncode(k)}=${cosEncode(v)}`).join('&');
     const url = `https://${hostname}${pathname.split('/').map(cosEncode).join('/')}${queryString ? '?' + queryString : ''}`;
@@ -47,7 +48,7 @@ export class CosStorage implements ObjectStorage {
     try {
       response = await Promise.race([
         this.transport({ url, method, headers: { ...headers, Authorization: authorization }, body: data ? buffer(data) : undefined }),
-        new Promise<never>((_, reject) => { timeout = setTimeout(() => reject(new Error('COS 请求超时，队列已保留，请手动重试')), 30_000); }),
+        new Promise<never>((_, reject) => { timeout = setTimeout(() => reject(new Error('COS 请求超时，队列已保留，请手动重试')), timeoutMs); }),
       ]);
     } finally { clearTimeout(timeout); }
     const serverDate = Object.entries(response.headers).find(([key]) => key.toLowerCase() === 'date')?.[1];

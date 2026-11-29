@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createHash, createHmac } from 'node:crypto';
 import { CosStorage, type HttpRequest, type HttpResponse } from '../src/cos';
 import { buffer, decode, encode } from '../src/util';
@@ -9,8 +9,41 @@ const connection: Connection = { bucket: 'notes-1250000000', region: 'ap-shangha
 const secret = '仅用于测试的虚构密钥';
 const response = (text = '', status = 200, headers: Record<string, string> = {}): HttpResponse => ({ status, data: buffer(encode(text)), headers });
 const escape = (value: string): string => encodeURIComponent(value).replace(/[!'()*]/gu, c => '%' + c.charCodeAt(0).toString(16).toUpperCase());
+afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); });
 
 describe('COS 原生 REST 传输', () => {
+  it.each(['GET', 'PUT'] as const)('附件 %s 超过 30 秒仍可完成，签名覆盖等待时间', async method => {
+    vi.useFakeTimers();
+    let captured!: HttpRequest;
+    const cos = new CosStorage(connection, secret, request => {
+      captured = request;
+      return new Promise(resolve => { setTimeout(() => resolve(response('附件字节')), 90_000); });
+    });
+    let failure: unknown;
+    const task = (method === 'GET' ? cos.get('blobs/slow') : cos.put('blobs/slow', encode('附件字节'))).catch(error => { failure = error; });
+    await vi.advanceTimersByTimeAsync(90_000); await task;
+    expect(failure).toBeUndefined();
+    const [start, end] = new URLSearchParams(captured.headers.Authorization).get('q-sign-time')!.split(';').map(Number);
+    expect(end - start).toBeGreaterThanOrEqual(600);
+  });
+  it('附件请求在十分钟仍未完成时超时，不自动重复发送', async () => {
+    vi.useFakeTimers();
+    const transport = vi.fn(() => new Promise<HttpResponse>(() => {}));
+    const cos = new CosStorage(connection, secret, transport);
+    let failure: unknown;
+    const task = cos.get('blobs/never-finishes').catch(error => { failure = error; });
+    await vi.advanceTimersByTimeAsync(599_999); expect(failure).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(1); await task;
+    expect(failure).toBeInstanceOf(Error); expect((failure as Error).message).toContain('队列已保留，请手动重试');
+    expect(transport).toHaveBeenCalledOnce();
+  });
+  it('日志与 HEAD 元数据请求仍在三十秒超时', async () => {
+    vi.useFakeTimers();
+    const cos = new CosStorage(connection, secret, () => new Promise<HttpResponse>(() => {}));
+    const log = expect(cos.get('journals/device/0000000000000001.json')).rejects.toThrow('超时');
+    const metadata = expect(cos.head('blobs/metadata')).rejects.toThrow('超时');
+    await vi.advanceTimersByTimeAsync(30_000); await Promise.all([log, metadata]);
+  });
   it.each([
     { method: 'GET', pathname: '/obsidian/中文 +%😀.md', query: {}, signature: 'b42c4720570f66090db419ec53f68a78e5b78623' },
     { method: 'GET', pathname: '/', query: { prefix: 'obsidian/中文/', marker: 'obsidian/上一页+%.json', 'max-keys': '1000', 'encoding-type': 'url' }, signature: '6cbbeb86ac0c738fd715f0b3a6721fd25c27d993' },
@@ -44,6 +77,23 @@ describe('COS 原生 REST 传输', () => {
       expect(decode(new Uint8Array(request.body!))).toBe('中文与附件内容'); return response();
     }); await cos.put('blobs/test', bytes);
   });
+  it('80 MiB 附件通过 REST 适配器传输，正文与双重校验值保持一致', async () => {
+    const bytes = new Uint8Array(80 * 1024 * 1024); bytes[0] = 37; bytes[bytes.length - 1] = 99;
+    const expected = createHash('sha256').update(bytes).digest('hex');
+    let stored!: ArrayBuffer;
+    const cos = new CosStorage(connection, secret, async request => {
+      if (request.method === 'PUT') {
+        expect(request.headers['Content-MD5']).toBe(createHash('md5').update(bytes).digest('base64'));
+        expect(request.headers['x-cos-meta-sha256']).toBe(expected);
+        stored = request.body!; expect(stored.byteLength).toBe(bytes.byteLength);
+        expect(createHash('sha256').update(new Uint8Array(stored)).digest('hex')).toBe(expected);
+        return response();
+      }
+      return { status: 200, headers: {}, data: stored };
+    });
+    await cos.put(`blobs/${expected}`, bytes);
+    expect(createHash('sha256').update((await cos.get(`blobs/${expected}`))!).digest('hex')).toBe(expected);
+  }, 30_000);
   it('列表正确还原中文和特殊字符并保留分页游标', async () => {
     let captured!: HttpRequest;
     const root = `${connection.prefix}/${connection.vaultId}/`;
