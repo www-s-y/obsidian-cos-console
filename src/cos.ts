@@ -47,7 +47,7 @@ export class CosStorage implements ObjectStorage {
     try {
       response = await Promise.race([
         this.transport({ url, method, headers: { ...headers, Authorization: authorization }, body: data ? buffer(data) : undefined }),
-        new Promise<never>((_, reject) => { timeout = setTimeout(() => reject(new Error('COS 请求超时，将保留队列并重试')), 30_000); }),
+        new Promise<never>((_, reject) => { timeout = setTimeout(() => reject(new Error('COS 请求超时，队列已保留，请手动重试')), 30_000); }),
       ]);
     } finally { clearTimeout(timeout); }
     const serverDate = Object.entries(response.headers).find(([key]) => key.toLowerCase() === 'date')?.[1];

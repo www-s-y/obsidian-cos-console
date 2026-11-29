@@ -5,6 +5,12 @@ import { parseJournal, RevisionGraph } from '../src/protocol';
 import { MAX_FILE_SIZE } from '../src/types';
 
 describe('路径、协议与异常保护', () => {
+  it('每次手动同步核对实际字节，修改时间和大小不变也不会漏传', async () => {
+    const { a, b } = await pair('甲乙');
+    const mtime = a.vault.files.get('笔记.md')!.mtime;
+    a.vault.edit('笔记.md', '丙丁'); a.vault.files.get('笔记.md')!.mtime = mtime;
+    await a.engine.sync(); await b.engine.sync(); expect(b.vault.text('笔记.md')).toBe('丙丁');
+  });
   it('元数据比较不受 JSON 键顺序影响', () => {
     expect(canonical({ b: 2, a: { y: 1, x: 2 } })).toBe(canonical({ a: { x: 2, y: 1 }, b: 2 }));
   });

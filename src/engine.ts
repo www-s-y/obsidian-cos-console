@@ -10,14 +10,13 @@ export class SyncEngine {
   readonly devices = new Map<string, Device>();
   readonly baselines = new Map<string, Baseline>();
   readonly traces: Trace[] = [];
-  readonly status: SyncStatus = { phase: '等待同步', pendingUploads: 0, pendingDownloads: 0, conflicts: 0, issues: [], busy: false };
+  readonly status: SyncStatus = { phase: '等待手动同步', pendingUploads: 0, pendingDownloads: 0, conflicts: 0, issues: [], busy: false };
   private readonly dirty = new Map<string, number>();
   private readonly moves: { from: string; to: string }[] = [];
   private readonly issues = new Map<string, Issue>();
   private tail: Promise<unknown> = Promise.resolve();
   private registered = false;
   private stopped = false;
-  private lastAudit = 0;
 
   constructor(
     readonly db: RepositoryDB, private readonly remote: ObjectStorage, private readonly vault: LocalVault,
@@ -36,7 +35,10 @@ export class SyncEngine {
     this.devices.set(this.db.device.id, this.db.device);
   }
 
-  markDirty(path: string): void { this.dirty.set(path, (this.dirty.get(path) ?? 0) + 1); }
+  markDirty(path: string): void {
+    this.dirty.set(path, (this.dirty.get(path) ?? 0) + 1);
+    if (!this.status.busy && !this.stopped) this.phase('本地有变更，等待手动同步');
+  }
   recordMove(from: string, to: string): void {
     this.moves.push({ from, to }); this.markDirty(to);
     void this.db.setMeta('moves', [...this.moves]).catch(error => { this.status.error = errorMessage(error); this.log('移动记录保存失败', this.status.error); this.changed(); });
@@ -76,10 +78,8 @@ export class SyncEngine {
     await this.register();
     if (!await this.db.meta<boolean>('ready')) await this.pull();
     await this.recoverJobs();
-    const audit = Date.now() - this.lastAudit > 10 * 60_000;
     this.phase('核对本地变更');
-    await this.capture(audit);
-    if (audit) this.lastAudit = Date.now();
+    await this.capture(true);
     await this.flush();
     await this.pull();
     this.graph.validate();
@@ -487,7 +487,7 @@ export class SyncEngine {
 
   diagnostics(): unknown {
     const report = {
-      插件版本: '0.1.0', 协议版本: PROTOCOL, 生成时间: new Date().toISOString(),
+      插件版本: '0.1.1', 协议版本: PROTOCOL, 生成时间: new Date().toISOString(),
       本地设备: this.db.device.id, 版本数量: this.graph.revisions.size,
       状态: { ...this.status, issues: this.status.issues.map(i => ({ 标识: hash(encode(i.path ?? i.key)), 信息: i.message })) },
       冲突: this.conflicts().map(c => ({ 标识: c.key, 原因: c.reason, 版本: c.revisions.map(r => ({ id: r.id, parents: r.parents, hash: r.hash, deleted: r.deleted })) })),

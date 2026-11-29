@@ -98,9 +98,9 @@ export class ConsoleView extends ItemView {
     if (error) body.createDiv({ cls: 'cos-alert', text: error });
     const engine = this.host.engine;
     if (!engine) {
-      const empty = body.createDiv('cos-empty'); empty.createEl('h2', { text: this.host.settings.enabled ? '连接尚未就绪' : this.host.settings.vaultId ? '同步已暂停' : '连接属于你的云仓库' });
+      const empty = body.createDiv('cos-empty'); empty.createEl('h2', { text: this.host.settings.enabled ? '连接尚未就绪' : this.host.settings.vaultId ? '仓库连接已断开' : '连接属于你的云仓库' });
       empty.createEl('p', { text: '使用腾讯云 COS 私有存储桶，在 Windows 与 iPad 之间同步笔记和附件。' });
-      if (this.host.settings.vaultId) action(empty, this.host.settings.enabled ? '重新连接' : '恢复同步', () => this.host.settings.enabled ? this.host.reconnect() : this.host.toggleSync(), true);
+      if (this.host.settings.vaultId) action(empty, '连接仓库', () => this.host.settings.enabled ? this.host.reconnect() : this.host.toggleSync(), true);
       action(empty, '设置 COS 连接', () => this.host.openSettings()); return;
     }
     if (this.tab === '总览') this.overview(body, engine);
@@ -119,9 +119,9 @@ export class ConsoleView extends ItemView {
     }
     const panel = body.createDiv('cos-panel'); panel.createEl('h2', { text: '同步状态' });
     panel.createEl('p', { text: `上次全部同步完成：${time(engine.status.lastSuccess)}` });
-    panel.createEl('p', { text: '前台自动同步。iPad 回到应用后补同步；冲突文件会保留各方版本，等待你处理。', cls: 'cos-muted' });
+    panel.createEl('p', { text: '仅点击“立即同步”或执行同步命令时双向传输。空闲、保存笔记及回到前台均不自动访问云端；冲突文件保留各方版本，等待你处理。', cls: 'cos-muted' });
     const controls = panel.createDiv('cos-actions');
-    action(controls, this.host.settings.enabled ? '暂停同步' : '恢复同步', () => this.host.toggleSync());
+    action(controls, this.host.settings.enabled ? '断开连接' : '连接仓库', () => this.host.toggleSync());
     action(controls, '连接另一台设备', () => this.host.connectionInfo());
     const devicePanel = body.createDiv('cos-panel'); devicePanel.createEl('h2', { text: '已加入设备' });
     for (const device of engine.devices.values()) {
@@ -138,6 +138,7 @@ export class ConsoleView extends ItemView {
     const toolbar = body.createDiv('cos-toolbar');
     const input = toolbar.createEl('input', { type: 'search', placeholder: '搜索文件名或路径', attr: { 'aria-label': '搜索文件名或路径' } }); input.value = this.search;
     const rows = body.createDiv();
+    body.createDiv({ cls: 'cos-caption', text: '显示最近一次同步的索引；点击“立即同步”更新云端文件与历史。' });
     if (!deleted) {
       const breadcrumb = toolbar.createDiv('cos-actions');
       action(breadcrumb, '根目录', () => { this.folder = ''; this.render(); });
@@ -178,7 +179,7 @@ export class ConsoleView extends ItemView {
     }
     const revisions = engine.graph.history(this.entity);
     body.createEl('h2', { text: engine.graph.tips(this.entity)[0]?.path ?? '历史版本' });
-    body.createEl('p', { text: `${revisions.length} 个版本 · 包含冲突分支 · 连续输入会合并为一次上传`, cls: 'cos-muted' });
+    body.createEl('p', { text: `${revisions.length} 个版本 · 包含冲突分支 · 记录手动同步捕获的内容`, cls: 'cos-muted' });
     const heads = new Set(engine.graph.tips(this.entity).map(r => r.id));
     for (const revision of revisions.slice(0, this.limit)) {
       const row = body.createDiv('cos-timeline-row'); const details = row.createDiv();
@@ -328,16 +329,16 @@ export class CosSettingsTab extends PluginSettingTab {
     new Setting(root).setName('SecretKey').setDesc('已连接设备可留空沿用已存密钥。').addText(input => {
       input.inputEl.type = 'password'; input.inputEl.autocomplete = 'off'; input.setPlaceholder('只保存在 SecretStorage').onChange(value => { secret = value.trim(); });
     });
-    const status = root.createEl('p', { cls: 'cos-muted', text: '单文件上限 50 MiB；前台轮询间隔 2 秒。初次上传期间请保持应用在前台。' });
+    const status = root.createEl('p', { cls: 'cos-muted', text: '仅手动同步，空闲不访问云端。连接完成后点击“立即同步”传输笔记；单文件上限 50 MiB。' });
     const controls = root.createDiv('cos-actions');
     action(controls, '检查连接', () => this.host.testConnection(draft, secret));
     action(controls, '建立新仓库（PC）', async () => {
-      status.setText('正在建立仓库并同步。当前仓库内容会作为初始数据上传，不会清空已有文件。');
-      await this.host.connect(draft, secret, true); secret = ''; this.importedDraft = undefined; this.display(); new Notice('仓库已建立，请导出连接信息给 iPad');
+      status.setText('正在建立云端仓库。完成后请点击“立即同步”上传笔记。');
+      await this.host.connect(draft, secret, true); secret = ''; this.importedDraft = undefined; this.display(); new Notice('仓库已建立，请点击“立即同步”，并导出连接信息给 iPad');
     }, true);
     action(controls, '加入现有仓库', async () => {
-      status.setText('正在加入仓库。同名不同内容会保留双方，进入冲突中心。');
-      await this.host.connect(draft, secret, false); secret = ''; this.importedDraft = undefined; this.display(); new Notice('已加入云仓库');
+      status.setText('正在加入仓库。完成后点击“立即同步”，同名不同内容会保留双方。');
+      await this.host.connect(draft, secret, false); secret = ''; this.importedDraft = undefined; this.display(); new Notice('已加入云仓库，请点击“立即同步”传输笔记');
     });
     action(root, '显示连接信息', () => this.host.connectionInfo());
   }

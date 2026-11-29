@@ -2,6 +2,13 @@ import { MarkdownView, TFile, TFolder, type App } from 'obsidian';
 import type { FileEntry, LocalVault } from './types';
 import { buffer, decode, encode, excluded, hash, LocalChangedError, pathKey } from './util';
 
+export async function saveOpenEditors(app: App): Promise<void> {
+  for (const leaf of app.workspace.getLeavesOfType('markdown')) {
+    const view = leaf.view;
+    if (view instanceof MarkdownView && view.file && view.getMode() === 'source') await view.save();
+  }
+}
+
 export class ObsidianVault implements LocalVault {
   constructor(private readonly app: App) {}
 

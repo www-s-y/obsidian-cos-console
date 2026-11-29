@@ -4,7 +4,7 @@ import { RepositoryDB } from './database';
 import { repositoryMarker, SyncEngine } from './engine';
 import { DEFAULT_SETTINGS, EXPORT_FOLDER, type Connection, type Revision, type Settings } from './types';
 import { buffer, encode, errorMessage, excluded, hash, uuid, validateConnection } from './util';
-import { ObsidianVault } from './vault';
+import { ObsidianVault, saveOpenEditors } from './vault';
 import { ConsoleView, COS_VIEW, CosSettingsTab, TextModal, type ConsoleHost } from './ui';
 
 export default class CosConsolePlugin extends Plugin implements ConsoleHost {
@@ -13,12 +13,11 @@ export default class CosConsolePlugin extends Plugin implements ConsoleHost {
   lastError?: string;
   private readonly listeners = new Set<() => void>();
   private statusEl?: HTMLElement;
-  private debounceTimer?: number;
   private renderTimer?: number;
+  private remote?: CosStorage;
+  private manualSync?: Promise<void>;
   private releaseLock?: () => void;
   private lockTask?: Promise<unknown>;
-  private nextAttempt = 0;
-  private failures = 0;
   private connecting = false;
   private unloaded = false;
 
@@ -37,7 +36,7 @@ export default class CosConsolePlugin extends Plugin implements ConsoleHost {
     this.statusEl = this.addStatusBarItem();
     const dirty = (path: string): void => {
       if (excluded(path, this.app.vault.configDir)) return;
-      this.engine?.markDirty(path); this.schedule();
+      this.engine?.markDirty(path);
     };
     this.registerEvent(this.app.vault.on('create', file => dirty(file.path)));
     this.registerEvent(this.app.vault.on('modify', file => dirty(file.path)));
@@ -45,11 +44,8 @@ export default class CosConsolePlugin extends Plugin implements ConsoleHost {
     this.registerEvent(this.app.vault.on('delete', file => dirty(file.path)));
     this.registerEvent(this.app.vault.on('rename', (file, oldPath) => {
       if (excluded(oldPath, this.app.vault.configDir) || excluded(file.path, this.app.vault.configDir)) return;
-      this.engine?.recordMove(oldPath, file.path); this.schedule();
+      this.engine?.recordMove(oldPath, file.path);
     }));
-    this.registerDomEvent(document, 'visibilitychange', () => { if (!document.hidden) { this.nextAttempt = 0; this.tick(); } });
-    this.registerDomEvent(window, 'online', () => { this.nextAttempt = 0; this.tick(); });
-    this.registerInterval(window.setInterval(() => this.tick(), 2000));
     this.app.workspace.onLayoutReady(() => {
       if (this.settings.enabled) void this.start().catch(error => this.report(error));
       this.emit();
@@ -58,7 +54,7 @@ export default class CosConsolePlugin extends Plugin implements ConsoleHost {
 
   onunload(): void {
     this.unloaded = true;
-    window.clearTimeout(this.debounceTimer); window.clearTimeout(this.renderTimer);
+    window.clearTimeout(this.renderTimer);
     void this.stop();
   }
   subscribe(listener: () => void): () => void { this.listeners.add(listener); return () => this.listeners.delete(listener); }
@@ -69,23 +65,26 @@ export default class CosConsolePlugin extends Plugin implements ConsoleHost {
     this.renderTimer = window.setTimeout(() => { this.renderTimer = undefined; for (const listener of this.listeners) listener(); }, 200);
   };
   private report(error: unknown): void { this.lastError = errorMessage(error); new Notice(this.lastError, 8000); this.emit(); }
-  private schedule(): void {
-    window.clearTimeout(this.debounceTimer);
-    this.debounceTimer = window.setTimeout(() => this.tick(), 1000);
-  }
-  private tick(): void {
-    if (!this.engine || this.engine.status.busy || this.connecting || document.hidden || !navigator.onLine || Date.now() < this.nextAttempt) return;
-    void this.syncNow(false).catch(() => {});
-  }
-  async syncNow(manual = true): Promise<void> {
-    if (!this.engine) throw new Error('请先在插件设置中连接 COS 仓库');
-    if (this.engine.status.busy) return;
+  async syncNow(): Promise<void> {
+    if (this.manualSync) return this.manualSync;
+    const engine = this.engine;
+    const remote = this.remote;
+    const vaultId = this.settings.vaultId;
+    if (!engine || !remote) throw new Error('请先在插件设置中连接 COS 仓库');
+    if (engine.status.busy) return engine.idle();
+    const task = (async () => {
+      await saveOpenEditors(this.app);
+      await repositoryMarker(remote, vaultId, false);
+      await engine.sync();
+    })();
+    this.manualSync = task;
     try {
-      await this.engine.sync(); this.failures = 0; this.nextAttempt = 0; this.lastError = undefined;
+      await task; this.lastError = undefined;
     } catch (error) {
-      this.failures++; this.nextAttempt = Date.now() + Math.min(60_000, 2000 * 2 ** Math.min(this.failures, 5));
       this.lastError = errorMessage(error); this.emit();
-      if (manual) throw error;
+      throw error;
+    } finally {
+      this.manualSync = undefined; this.emit();
     }
   }
   private storage(connection: Connection, secret: string): CosStorage {
@@ -119,19 +118,20 @@ export default class CosConsolePlugin extends Plugin implements ConsoleHost {
     const secret = this.app.secretStorage.getSecret(this.settings.secretRef);
     if (!secret) throw new Error('本设备没有 COS 密钥，请在设置中重新输入 SecretKey');
     const remote = this.storage(this.settings, secret);
-    await repositoryMarker(remote, this.settings.vaultId, false);
     if (this.unloaded) return;
     const databaseName = `cos-cloud-console-${this.localId()}-${hash(encode(`${this.settings.bucket}/${this.settings.region}/${this.settings.prefix}/${this.settings.vaultId}`))}`;
     await this.lock(databaseName);
     try {
       const db = await RepositoryDB.open(databaseName, Platform.isMobile ? 'iPad／移动设备' : 'Windows／桌面设备');
+      this.remote = remote;
       this.engine = new SyncEngine(db, remote, new ObsidianVault(this.app), this.app.vault.configDir, this.emit);
-      await this.engine.load(); this.lastError = undefined; this.nextAttempt = 0; this.emit();
+      await this.engine.load(); this.lastError = undefined; this.emit();
       if (this.unloaded) await this.stop();
     } catch (error) { await this.stop(); throw error; }
   }
   private async stop(): Promise<void> {
-    const engine = this.engine; this.engine = undefined;
+    await this.manualSync?.catch(() => {});
+    const engine = this.engine; this.engine = undefined; this.remote = undefined;
     try { await engine?.close(); }
     finally { this.releaseLock?.(); this.releaseLock = undefined; await this.lockTask; this.lockTask = undefined; }
     this.emit();
@@ -151,7 +151,7 @@ export default class CosConsolePlugin extends Plugin implements ConsoleHost {
       candidate.secretRef = 'cos-' + this.localId();
       this.app.secretStorage.setSecret(candidate.secretRef, secret);
       this.settings = candidate; await this.saveData(this.settings); await this.start();
-      this.connecting = false; await this.syncNow(); this.emit();
+      this.emit();
     } finally { this.connecting = false; }
   }
   async testConnection(draft: Settings, enteredSecret: string): Promise<void> {
@@ -164,15 +164,16 @@ export default class CosConsolePlugin extends Plugin implements ConsoleHost {
     const bytes = encode('COS 云仓库连接检查');
     const key = 'probes/' + uuid(); await remote.put(key, bytes);
     if (hash(await remote.get(key) ?? new Uint8Array()) !== hash(bytes)) throw new Error('连接检查内容校验失败');
-    new Notice('列举、写入和读取检查通过');
+    if ((await remote.head(key))?.size !== bytes.byteLength) throw new Error('连接检查元数据校验失败');
+    new Notice('列举、写入、读取和元数据检查通过');
   }
   async toggleSync(): Promise<void> {
     if (this.connecting) throw new Error('连接正在更新，请稍候');
     this.settings.enabled = !this.settings.enabled; await this.saveData(this.settings);
-    if (this.settings.enabled) { await this.start(); await this.syncNow(); }
+    if (this.settings.enabled) await this.start();
     else { await this.stop(); this.lastError = undefined; }
   }
-  async reconnect(): Promise<void> { await this.start(); await this.syncNow(); }
+  async reconnect(): Promise<void> { await this.start(); }
   openSettings(): void {
     const setting = (this.app as unknown as { setting: { open(): void; openTabById(id: string): void } }).setting;
     setting.open(); setting.openTabById(this.manifest.id);

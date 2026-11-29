@@ -80,6 +80,42 @@ describe('同步协议与内容保护', () => {
     expect(b.vault.text('笔记.md')).toBe('持久化修改');
   });
 
+  it('附件已上传但未发布日志时中断，继续修改后重试仍保留两个版本', async () => {
+    const { remote, a, b } = await pair();
+    const first = new Uint8Array([1, 2, 3, 4]); const second = new Uint8Array([4, 3, 2, 1]);
+    a.vault.edit('附件.pdf', first); const firstHash = hash(first); let once = true;
+    remote.failAfterPut = key => key === `blobs/${firstHash}` && once ? (once = false, true) : false;
+    await expect(a.engine.sync()).rejects.toThrow('超时');
+    expect(await a.db.outbox()).toHaveLength(1); await b.engine.sync(); expect(await b.vault.stat('附件.pdf')).toBeNull();
+    await a.engine.close(); a.vault.edit('附件.pdf', second);
+    const restarted = await client(remote, a.vault, a.name); await restarted.engine.sync(); await b.engine.sync();
+    expect(hash(await b.vault.read('附件.pdf'))).toBe(hash(second));
+    const entity = [...restarted.engine.graph.revisions.values()].find(r => r.hash === firstHash)!.entityId;
+    const history = restarted.engine.graph.history(entity); expect(history).toHaveLength(2);
+    for (const revision of history) expect(hash(await restarted.engine.content(revision))).toBe(revision.hash);
+  });
+
+  it('下载失败保留原文件，重启后再次手动同步恢复落盘任务', async () => {
+    const { remote, a, b } = await pair('原始版本'); a.vault.edit('笔记.md', '新的版本'); await a.engine.sync();
+    const newRevision = [...a.engine.graph.revisions.values()].find(r => r.hash === hash(new TextEncoder().encode('新的版本')))!;
+    remote.failGet = key => key === `blobs/${newRevision.hash}`;
+    await expect(b.engine.sync()).rejects.toThrow('中断'); expect(b.vault.text('笔记.md')).toBe('原始版本');
+    expect(await b.db.jobs()).toHaveLength(1); await b.engine.close(); remote.failGet = undefined;
+    const restarted = await client(remote, b.vault, b.name); await restarted.engine.sync();
+    expect(b.vault.text('笔记.md')).toBe('新的版本'); expect(await restarted.db.jobs()).toHaveLength(0);
+    expect(restarted.engine.conflicts()).toHaveLength(0);
+  });
+
+  it('重命名后恢复旧版本会形成后继版本，原有内容均可读取', async () => {
+    const { a, b } = await pair('第一版'); const original = [...a.engine.graph.revisions.values()].find(r => r.path === '笔记.md')!;
+    a.vault.rename('笔记.md', '新名.md'); a.engine.recordMove('笔记.md', '新名.md'); a.vault.edit('新名.md', '第二版');
+    await a.engine.sync(); await b.engine.sync(); const previous = a.engine.graph.tips(original.entityId)[0];
+    await a.engine.restore(original.id, [previous.id]); await b.engine.sync();
+    expect(b.vault.text('笔记.md')).toBe('第一版'); expect(await b.vault.stat('新名.md')).toBeNull();
+    expect(a.engine.graph.tips(original.entityId)[0].parents).toEqual([previous.id]);
+    expect(new TextDecoder().decode(await a.engine.content(previous))).toBe('第二版');
+  });
+
   it('文件写入后崩溃，可以恢复落盘任务而不产生伪冲突', async () => {
     const { remote, a, b } = await pair();
     a.vault.edit('笔记.md', '新的版本'); await a.engine.sync();

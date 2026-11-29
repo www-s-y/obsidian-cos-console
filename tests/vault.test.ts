@@ -1,6 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { MarkdownView, TFile, TFolder, type App } from 'obsidian';
-import { ObsidianVault } from '../src/vault';
+import { ObsidianVault, saveOpenEditors } from '../src/vault';
 import { buffer, encode, hash } from '../src/util';
 
 function fixture(disk: string, editor: string) {
@@ -20,6 +20,16 @@ function fixture(disk: string, editor: string) {
 }
 
 describe('Obsidian 编辑器协调', () => {
+  it('手动同步前等待编辑状态的笔记保存，跳过预览和未打开文件的标签', async () => {
+    const save = vi.fn(async () => {});
+    const skipped = vi.fn(async () => {});
+    const file = { path: '笔记.md' };
+    const source = Object.assign(Object.create(MarkdownView.prototype) as MarkdownView, { file, getMode: () => 'source', save });
+    const preview = Object.assign(Object.create(MarkdownView.prototype) as MarkdownView, { file, getMode: () => 'preview', save: skipped });
+    const empty = Object.assign(Object.create(MarkdownView.prototype) as MarkdownView, { file: null, getMode: () => 'source', save: skipped });
+    const app = { workspace: { getLeavesOfType: () => [source, preview, empty].map(view => ({ view })) } } as unknown as App;
+    await saveOpenEditors(app); expect(save).toHaveBeenCalledOnce(); expect(skipped).not.toHaveBeenCalled();
+  });
   it('仓库根目录不是需要同步的相对目录', async () => {
     const root = Object.assign(Object.create(TFolder.prototype) as TFolder, { path: '/' });
     const file = Object.assign(Object.create(TFile.prototype) as TFile, { path: '笔记.md', stat: { size: 3, mtime: 1 } });

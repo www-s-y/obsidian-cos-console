@@ -1,6 +1,6 @@
 {
   "name": "obsidian-cos-console",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "description": "面向 Windows 与 iPad 的腾讯云 COS 笔记同步控制台",
   "main": "main.js",
