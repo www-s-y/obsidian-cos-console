@@ -1,0 +1,9 @@
+{
+  "id": "cos-cloud-console",
+  "name": "COS 云仓库",
+  "version": "0.1.0",
+  "minAppVersion": "1.11.4",
+  "description": "通过腾讯云 COS 同步笔记与附件，浏览历史版本、恢复删除并处理并发修改。",
+  "author": "COS 云仓库",
+  "isDesktopOnly": false
+}
