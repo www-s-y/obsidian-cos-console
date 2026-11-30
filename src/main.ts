@@ -162,10 +162,12 @@ export default class CosConsolePlugin extends Plugin implements ConsoleHost {
     const remote = this.storage(candidate, secret);
     await remote.list('probes/');
     const bytes = encode('COS 云仓库连接检查');
-    const key = 'probes/' + uuid(); await remote.put(key, bytes);
+    const key = 'probes/' + uuid();
+    if (await remote.head(key) !== null || await remote.get(key) !== null) throw new Error('连接检查的随机对象已存在，请重新检查');
+    await remote.put(key, bytes);
     if (hash(await remote.get(key) ?? new Uint8Array()) !== hash(bytes)) throw new Error('连接检查内容校验失败');
     if ((await remote.head(key))?.size !== bytes.byteLength) throw new Error('连接检查元数据校验失败');
-    new Notice('列举、写入、读取和元数据检查通过');
+    new Notice('列举、不存在对象查询、写入、读取和元数据检查通过；同步仍需验证实际对象');
   }
   async toggleSync(): Promise<void> {
     if (this.connecting) throw new Error('连接正在更新，请稍候');
@@ -207,7 +209,7 @@ export default class CosConsolePlugin extends Plugin implements ConsoleHost {
   async exportDiagnostics(): Promise<void> {
     if (!this.engine) throw new Error('请连接仓库后再导出诊断');
     await this.engine.idle();
-    const path = await this.exportFile('同步诊断.json', encode(JSON.stringify(this.engine.diagnostics(), null, 2)));
+    const path = await this.exportFile('同步诊断.json', encode(JSON.stringify(this.engine.diagnostics(this.lastError), null, 2)));
     new Notice(`诊断已导出至 ${path}，默认不含密钥或笔记正文`, 8000);
   }
 }

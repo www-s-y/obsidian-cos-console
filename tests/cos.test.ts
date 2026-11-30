@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createHash, createHmac } from 'node:crypto';
 import { CosStorage, type HttpRequest, type HttpResponse } from '../src/cos';
-import { buffer, decode, encode } from '../src/util';
+import { buffer, decode, encode, hash } from '../src/util';
 import type { Connection } from '../src/types';
 import { cosAuthorization } from '../src/signature';
 
@@ -110,6 +110,28 @@ describe('COS 原生 REST 传输', () => {
     const denied = new CosStorage(connection, secret, async () => response('<Error><Code>AccessDenied</Code><Message>敏感正文</Message></Error>', 403));
     await expect(denied.get('对象')).rejects.toThrow('403，AccessDenied');
     await expect(denied.get('对象')).rejects.not.toThrow('敏感正文');
+  });
+  it('无正文的 HEAD 403 标明失败请求和对象类别，并保留安全的请求编号', async () => {
+    const key = 'blobs/私人文件路径';
+    const transport = vi.fn(async () => response('', 403, { 'X-Cos-Request-Id': 'NjYxMjM0NTY=', Server: 'tencent-cos' }));
+    const cos = new CosStorage(connection, secret, transport);
+    let failure = '';
+    try { await cos.head(key); } catch (error) { failure = (error as Error).message; }
+    expect(failure).toContain('403，RequestFailed'); expect(failure).toContain('HEAD／内容快照');
+    expect(failure).toContain(hash(encode(key)).slice(0, 12)); expect(failure).toContain('请求编号：NjYxMjM0NTY=');
+    expect(failure).toContain('服务标识：腾讯云 COS'); expect(transport).toHaveBeenCalledOnce();
+    for (const privateText of [key, connection.bucket, connection.prefix, connection.vaultId, connection.secretId, secret]) expect(failure).not.toContain(privateText);
+  });
+  it('日志 403 保留安全的 XML 请求编号，HTML 拒绝页不被推断为权限不足', async () => {
+    const cos = new CosStorage(connection, secret, async () => response('<Error><Code>AccessDenied</Code><RequestId>request-123</RequestId><Message>敏感正文</Message></Error>', 403));
+    await expect(cos.get('journals/私人设备/0000000000000001.json')).rejects.toThrow('GET／版本日志');
+    await expect(cos.get('journals/私人设备/0000000000000001.json')).rejects.toThrow('请求编号：request-123');
+    const proxy = new CosStorage(connection, secret, async () => response('<html>敏感正文</html>', 403, { 'x-cos-request-id': '非法 请求编号', server: '私人代理' }));
+    let failure = '';
+    try { await proxy.get('repository.json'); } catch (error) { failure = (error as Error).message; }
+    expect(failure).toContain('GET／仓库标记'); expect(failure).toContain('请求编号：未提供');
+    expect(failure).toContain('服务标识：未确认');
+    for (const value of ['敏感正文', '私人代理', '非法 请求编号', '权限不足']) expect(failure).not.toContain(value);
   });
   it('拒绝越界的分页内容', async () => {
     const cos = new CosStorage(connection, secret, async () => response('<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>other/对象</Key><Size>1</Size></Contents></ListBucketResult>'));

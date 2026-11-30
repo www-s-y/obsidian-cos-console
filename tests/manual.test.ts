@@ -125,4 +125,11 @@ describe('仅手动同步的网络边界', () => {
     const f = await fixture(); vi.spyOn(f.remote, 'head').mockRejectedValue(new Error('COS 请求失败（403，AccessDenied）'));
     await expect(f.plugin.testConnection(f.settings, 'fake-key')).rejects.toThrow('403');
   });
+  it.each(['head', 'get'] as const)('连接检查覆盖不存在对象的 %s，拒绝时不误报连接正常', async method => {
+    const f = await fixture();
+    const denied = vi.spyOn(f.remote, method).mockRejectedValueOnce(new Error('COS 请求失败（403，RequestFailed）'));
+    await expect(f.plugin.testConnection(f.settings, 'fake-key')).rejects.toThrow('403');
+    expect(f.remote.objects.has(denied.mock.calls[0][0])).toBe(false);
+    expect([...f.remote.objects.keys()].filter(key => key.startsWith('probes/'))).toHaveLength(0);
+  });
 });

@@ -6,13 +6,15 @@ const scale = assertions.filter(test => test.fullName.includes('一万文件') |
 const details = scale.map(test => `- ${test.fullName}：${test.status === 'passed' ? '通过' : test.status}，约 ${Math.round(test.duration ?? 0)} 毫秒。`).join('\n');
 const content = `# 验收记录
 
-日期：2026-11-29。版本：${manifest.version} 手动同步测试版。
+日期：2026-11-30。版本：${manifest.version} 手动同步测试版。
 
 ## 自动化验证
 
 - 环境：Windows，Node.js ${process.version}，内存对象存储、模拟 Obsidian 宿主与文件系统及 IndexedDB 实现。
 - 共 ${report.numTotalTests} 项：${report.numPassedTests} 项通过、${report.numPendingTests} 项跳过、${report.numFailedTests} 项失败。
 - TypeScript 严格类型检查通过。
+- HTTP 错误回归覆盖无正文 HEAD 403 的方法与对象类别、安全请求编号、对象路径脱敏、XML 错误编号和 HTML 拒绝页；不会把未知 403 自动判为权限不足或对象不存在。
+- 连接检查覆盖不存在对象的 HEAD／GET；连续三次模拟 HEAD 403 保留同一条待上传操作、保留本地内容、不制造冲突，并记录失败阶段，恢复访问后可继续传输。
 - 大附件测试覆盖 80 MiB PDF 字节夹具的上传响应丢失、保留队列、重启重试、接收落盘及历史内容；与 Node.js 独立 SHA-256 实现对照。REST 适配器覆盖同等大小的请求正文及 Content-MD5、SHA-256。
 - 100 MiB 边界附件可传输，超过上限在读取前显示待处理；模拟时钟验证附件超过三十秒可完成、十分钟超时、签名覆盖等待时间、元数据仍在三十秒超时。
 - 手动模式覆盖启动及空闲一分钟零 COS 请求，编辑、重命名、联网和前台事件不触发请求；保存编辑器后同步、保存失败不提交旧内容、重复点击合并、失败后等待手动重试、连接和重连不自动传笔记、HEAD 权限验证。
@@ -29,7 +31,7 @@ ${details}
 
 0.1.0 曾使用实际控制台代码、替换的 Obsidian 浏览器外壳及示例仓库验证 834 × 1194 竖屏和 417 × 1194 窄布局、深色主题及历史恢复等操作。这是旧版桌面浏览器测试，不验证 iPadOS、WKWebView 或实际文件接口。
 
-0.1.1 曾调整手动同步按钮，${manifest.version} 更新附件大小提示；本轮未重新执行浏览器交互测试。自动化宿主模拟测试验证手动触发行为，不等于真实 Obsidian 运行验收。
+0.1.1 曾调整手动同步按钮，0.1.2 更新附件大小提示，本版增强错误与检查连接提示；本轮未重新执行浏览器交互测试。自动化宿主模拟测试验证手动触发行为，不等于真实 Obsidian 运行验收。
 
 ## 交付检查
 
@@ -41,6 +43,7 @@ ${details}
 
 - 用户已反馈早期版本的 iPad 同步成功，这是用户实测反馈，不代表 ${manifest.version} 的大附件已验收。
 - 真实 COS REST 集成测试因未提供专用测试环境变量而跳过。
+- 用户现场反复出现的 403，旧版日志只包含通用 RequestFailed，未记录失败接口和请求编号；本版增强诊断，不能声称已经查明或修复该现场根因。
 - ${manifest.version} 的 Windows Obsidian 真实文件接口，以及 2018 款 11 英寸 iPad Pro 上 80 MB PDF 的内存占用和真实 COS 上传下载尚未完成受控实机验收。
 - 长期增长的历史数据及满配 5 GB 仓库尚未执行压力验收。
 

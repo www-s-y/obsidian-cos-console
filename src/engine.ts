@@ -60,7 +60,11 @@ export class SyncEngine {
       if (this.stopped) throw new Error('同步引擎已停止');
       this.status.busy = true; this.status.error = undefined; this.changed();
       try { return await work(); }
-      catch (error) { this.status.error = errorMessage(error); this.status.phase = '同步失败，内容已保留'; this.log('错误', this.status.error); throw error; }
+      catch (error) {
+        const phase = this.status.phase;
+        this.status.error = errorMessage(error); this.status.phase = '同步失败，内容已保留';
+        this.log('错误', `阶段：${phase}；${this.status.error}`); throw error;
+      }
       finally {
         this.status.busy = false; this.status.conflicts = this.conflicts().length;
         this.status.pendingDownloads = this.pendingApplications();
@@ -485,9 +489,10 @@ export class SyncEngine {
     });
   }
 
-  diagnostics(): unknown {
+  diagnostics(operationError?: string): unknown {
     const report = {
-      插件版本: '0.1.2', 协议版本: PROTOCOL, 生成时间: new Date().toISOString(),
+      插件版本: '0.1.3', 协议版本: PROTOCOL, 生成时间: new Date().toISOString(),
+      操作错误: operationError ? errorMessage(operationError) : undefined,
       本地设备: this.db.device.id, 版本数量: this.graph.revisions.size,
       状态: { ...this.status, issues: this.status.issues.map(i => ({ 标识: hash(encode(i.path ?? i.key)), 信息: i.message })) },
       冲突: this.conflicts().map(c => ({ 标识: c.key, 原因: c.reason, 版本: c.revisions.map(r => ({ id: r.id, parents: r.parents, hash: r.hash, deleted: r.deleted })) })),

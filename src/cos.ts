@@ -1,7 +1,7 @@
 import { md5 } from '@noble/hashes/legacy.js';
 import { XMLParser } from 'fast-xml-parser';
 import type { Connection, ObjectPage, ObjectStorage } from './types';
-import { buffer, hash, validateConnection } from './util';
+import { buffer, encode, hash, validateConnection } from './util';
 import { cosAuthorization, cosEncode } from './signature';
 
 export interface HttpRequest {
@@ -29,6 +29,8 @@ export class CosStorage implements ObjectStorage {
     const pathname = key === null ? '/' : '/' + this.root + key;
     const hostname = `${this.connection.bucket}.cos.${this.connection.region}.myqcloud.com`;
     const timeoutMs = key?.startsWith('blobs/') && method !== 'HEAD' ? 600_000 : 30_000;
+    const category = key === null ? '对象列表' : key === 'repository.json' ? '仓库标记' : key.startsWith('blobs/') ? '内容快照' : key.startsWith('journals/') ? '版本日志' : key.startsWith('devices/') ? '设备信息' : key.startsWith('probes/') ? '连接探测' : '其他对象';
+    const context = `${method}／${category}；对象标识：${hash(encode(key ?? query.prefix ?? '')).slice(0, 12)}`;
     const headers: Record<string, string> = { host: hostname };
     if (data) {
       headers['Content-Type'] = 'application/octet-stream';
@@ -48,7 +50,7 @@ export class CosStorage implements ObjectStorage {
     try {
       response = await Promise.race([
         this.transport({ url, method, headers: { ...headers, Authorization: authorization }, body: data ? buffer(data) : undefined }),
-        new Promise<never>((_, reject) => { timeout = setTimeout(() => reject(new Error('COS 请求超时，队列已保留，请手动重试')), timeoutMs); }),
+        new Promise<never>((_, reject) => { timeout = setTimeout(() => reject(new Error(`COS 请求超时，队列已保留，请手动重试；${context}`)), timeoutMs); }),
       ]);
     } finally { clearTimeout(timeout); }
     const serverDate = Object.entries(response.headers).find(([key]) => key.toLowerCase() === 'date')?.[1];
@@ -56,12 +58,19 @@ export class CosStorage implements ObjectStorage {
     if (response.status === 404) return response;
     if (response.status < 200 || response.status >= 300) {
       let code = '';
-      try { code = String(parser.parse(new TextDecoder().decode(response.data)).Error?.Code ?? ''); } catch { /* 错误响应可能没有 XML 正文。 */ }
+      let xmlRequestId: unknown;
+      try {
+        const detail = parser.parse(new TextDecoder().decode(response.data.slice(0, 65_536))).Error;
+        code = String(detail?.Code ?? ''); xmlRequestId = detail?.RequestId;
+      } catch { /* HEAD 或代理拒绝响应可能没有 XML 正文。 */ }
       if (retryClock && serverDate && ['RequestTimeTooSkewed', 'RequestExpired', 'SignatureDoesNotMatch'].includes(code)) {
         return this.request(method, key, query, data, false);
       }
       const safeCode = /^[a-z0-9_-]{1,80}$/iu.test(code) ? code : 'RequestFailed';
-      throw new Error(`COS 请求失败（${response.status}，${safeCode}）`);
+      const requestId = Object.entries(response.headers).find(([key]) => key.toLowerCase() === 'x-cos-request-id')?.[1] ?? xmlRequestId;
+      const safeRequestId = typeof requestId === 'string' && /^[a-z0-9+/=_-]{1,160}$/iu.test(requestId) ? requestId : '未提供';
+      const server = Object.entries(response.headers).find(([key]) => key.toLowerCase() === 'server')?.[1];
+      throw new Error(`COS 请求失败（${response.status}，${safeCode}）；${context}；请求编号：${safeRequestId}；服务标识：${server?.toLowerCase() === 'tencent-cos' ? '腾讯云 COS' : '未确认'}`);
     }
     return response;
   }

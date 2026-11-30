@@ -80,6 +80,28 @@ describe('同步协议与内容保护', () => {
     expect(b.vault.text('笔记.md')).toBe('持久化修改');
   });
 
+  it('连续三次 HEAD 403 保留同一队列与文件，诊断记录失败阶段且不制造冲突', async () => {
+    const { remote, a, b } = await pair('原始内容');
+    a.vault.edit('笔记.md', '尚未上传的新内容');
+    const head = remote.head.bind(remote);
+    let denied = true;
+    remote.head = async key => {
+      if (denied && key.startsWith('blobs/')) throw new Error('COS 请求失败（403，RequestFailed）；HEAD／内容快照');
+      return head(key);
+    };
+    let pendingId = '';
+    for (let attempt = 0; attempt < 3; attempt++) {
+      await expect(a.engine.sync()).rejects.toThrow('403');
+      const queue = await a.db.outbox(); expect(queue).toHaveLength(1);
+      if (!attempt) pendingId = queue[0].revision.id;
+      expect(queue[0].revision.id).toBe(pendingId); expect(a.engine.conflicts()).toHaveLength(0);
+      expect(a.vault.text('笔记.md')).toBe('尚未上传的新内容'); expect(b.vault.text('笔记.md')).toBe('原始内容');
+    }
+    expect(a.engine.traces[a.engine.traces.length - 1]?.detail).toContain('阶段：上传本地版本');
+    denied = false; await a.engine.sync(); await b.engine.sync();
+    expect(await a.db.outbox()).toHaveLength(0); expect(b.vault.text('笔记.md')).toBe('尚未上传的新内容');
+  });
+
   it('附件已上传但未发布日志时中断，继续修改后重试仍保留两个版本', async () => {
     const { remote, a, b } = await pair();
     const first = new Uint8Array([1, 2, 3, 4]); const second = new Uint8Array([4, 3, 2, 1]);
