@@ -14,6 +14,8 @@ describe('规模与附件边界', () => {
     expect(b.vault.text('笔记09999.md')).toBe('第 9999 篇笔记');
     const before = remote.objects.size; await a.engine.sync(); await b.engine.sync();
     expect(remote.objects.size).toBe(before); expect(b.engine.status.phase).toBe('已同步');
+    const inspection = await a.engine.inspect();
+    expect(inspection.本地文件).toHaveLength(10_000); expect(inspection.本地与基线差异).toHaveLength(0);
   }, 120_000);
 
   it('100 MiB 边界附件保持字节一致', async () => {

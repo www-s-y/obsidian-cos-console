@@ -11,6 +11,7 @@ export class Notice { constructor(_message: string) {} }
 export class Plugin {
   storedData: unknown = null;
   readonly domEvents: { event: string; callback: () => void }[] = [];
+  readonly protocolHandlers = new Map<string, (params: Record<string, string>) => unknown>();
   constructor(readonly app: unknown, readonly manifest: unknown) {}
   async loadData(): Promise<unknown> { return this.storedData; }
   async saveData(data: unknown): Promise<void> { this.storedData = structuredClone(data); }
@@ -18,6 +19,7 @@ export class Plugin {
   addSettingTab(): void {}
   addRibbonIcon(): void {}
   addCommand(): void {}
+  registerObsidianProtocolHandler(action: string, handler: (params: Record<string, string>) => unknown): void { this.protocolHandlers.set(action, handler); }
   addStatusBarItem(): { setText: () => void } { return { setText: () => {} }; }
   registerEvent(): void {}
   registerInterval(): void {}

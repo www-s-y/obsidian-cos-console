@@ -47,6 +47,16 @@ export class RepositoryDB {
   jobs(): Promise<ApplyJob[]> { return this.db.getAll('jobs'); }
   async payload(contentHash: string): Promise<Uint8Array | undefined> { return this.db.get('payloads', contentHash); }
 
+  async inspect() {
+    const tx = this.db.transaction(['meta', 'revisions', 'baselines', 'outbox', 'jobs'], 'readonly');
+    const [revisions, baselines, outbox, jobs, cursors, sequence] = await Promise.all([
+      tx.objectStore('revisions').getAll(), tx.objectStore('baselines').getAll(), tx.objectStore('outbox').getAll(), tx.objectStore('jobs').getAll(),
+      tx.objectStore('meta').get('cursors'), tx.objectStore('meta').get('sequence'),
+    ]);
+    await tx.done;
+    return { revisions, baselines, outbox, jobs, cursors, sequence };
+  }
+
   async stage(items: StageItem[]): Promise<Journal[]> {
     const tx = this.db.transaction(['meta', 'revisions', 'outbox', 'payloads', 'baselines', 'jobs'], 'readwrite');
     let sequence = await tx.objectStore('meta').get('sequence') as number;

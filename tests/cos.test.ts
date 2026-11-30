@@ -111,7 +111,7 @@ describe('COS 原生 REST 传输', () => {
     await expect(denied.get('对象')).rejects.toThrow('403，AccessDenied');
     await expect(denied.get('对象')).rejects.not.toThrow('敏感正文');
   });
-  it('无正文的 HEAD 403 标明失败请求和对象类别，并保留安全的请求编号', async () => {
+  it('HEAD 和单字节读取均被拒绝时保留原失败请求和安全请求编号', async () => {
     const key = 'blobs/私人文件路径';
     const transport = vi.fn(async () => response('', 403, { 'X-Cos-Request-Id': 'NjYxMjM0NTY=', Server: 'tencent-cos' }));
     const cos = new CosStorage(connection, secret, transport);
@@ -119,8 +119,62 @@ describe('COS 原生 REST 传输', () => {
     try { await cos.head(key); } catch (error) { failure = (error as Error).message; }
     expect(failure).toContain('403，RequestFailed'); expect(failure).toContain('HEAD／内容快照');
     expect(failure).toContain(hash(encode(key)).slice(0, 12)); expect(failure).toContain('请求编号：NjYxMjM0NTY=');
-    expect(failure).toContain('服务标识：腾讯云 COS'); expect(transport).toHaveBeenCalledOnce();
+    expect(failure).toContain('服务标识：腾讯云 COS'); expect(transport).toHaveBeenCalledTimes(2);
     for (const privateText of [key, connection.bucket, connection.prefix, connection.vaultId, connection.secretId, secret]) expect(failure).not.toContain(privateText);
+  });
+  it('HEAD 403 时通过签名的单字节 GET 确认 80 MiB 对象大小', async () => {
+    const calls: HttpRequest[] = [];
+    const cos = new CosStorage(connection, secret, async request => {
+      calls.push(request);
+      if (request.method === 'HEAD') return response('', 403);
+      expect(request.headers.Range).toBe('bytes=0-0');
+      expect(new URLSearchParams(request.headers.Authorization).get('q-header-list')).toContain('range');
+      return { status: 206, headers: { 'Content-Range': 'bytes 0-0/83886080' }, data: buffer(new Uint8Array([37])) };
+    });
+    expect(await cos.head('blobs/large')).toEqual({ size: 80 * 1024 * 1024 });
+    expect(calls.map(request => request.method)).toEqual(['HEAD', 'GET']);
+    expect(calls[1].url).toBe(calls[0].url);
+  });
+  it('HEAD 403 不能推断不存在，只有后续 GET 明确 404 才返回不存在', async () => {
+    const cos = new CosStorage(connection, secret, async request => response('', request.method === 'HEAD' ? 403 : 404));
+    expect(await cos.head('blobs/missing')).toBeNull();
+  });
+  it.each(['bytes 1-1/20', 'bytes 0-0/0', 'bytes 0-0/NaN', 'bytes 0-0/9007199254740992', ''])('拒绝单字节读取的无效范围 %s', async range => {
+    const cos = new CosStorage(connection, secret, async request => request.method === 'HEAD' ? response('', 403) : response('x', 206, { 'content-range': range }));
+    await expect(cos.head('blobs/invalid')).rejects.toThrow('范围');
+  });
+  it('单字节读取返回多字节时拒绝元数据，不据此覆盖本地文件', async () => {
+    const cos = new CosStorage(connection, secret, async request => request.method === 'HEAD' ? response('', 403) : response('xx', 206, { 'content-range': 'bytes 0-0/20' }));
+    await expect(cos.head('blobs/invalid')).rejects.toThrow('范围');
+  });
+  it('服务端忽略 Range 时仅接受长度与完整响应正文一致的 200', async () => {
+    const cos = new CosStorage(connection, secret, async request => request.method === 'HEAD' ? response('', 403) : response('文件', 200, { 'content-length': '6' }));
+    expect(await cos.head('blobs/small')).toEqual({ size: 6 });
+    const invalid = new CosStorage(connection, secret, async request => request.method === 'HEAD' ? response('', 403) : response('文件', 200, { 'content-length': '20' }));
+    await expect(invalid.head('blobs/invalid')).rejects.toThrow('大小');
+  });
+  it('HEAD 403 后的 GET 错误保留具体拒绝码，且不发起写入', async () => {
+    const calls: string[] = [];
+    const cos = new CosStorage(connection, secret, async request => {
+      calls.push(request.method);
+      return request.method === 'HEAD' ? response('', 403) : response('<Error><Code>AccessDenied</Code><RequestId>request-get</RequestId></Error>', 403);
+    });
+    await expect(cos.head('blobs/denied')).rejects.toThrow('AccessDenied');
+    expect(calls).toEqual(['HEAD', 'GET']);
+  });
+  it('正常 HEAD 不触发额外读取；非 403 错误也不发起兼容查询', async () => {
+    const transport = vi.fn(async () => response('', 200, { 'content-length': '12' }));
+    expect(await new CosStorage(connection, secret, transport).head('blobs/normal')).toEqual({ size: 12 });
+    expect(transport).toHaveBeenCalledOnce();
+    const unavailable = vi.fn(async () => response('', 503));
+    await expect(new CosStorage(connection, secret, unavailable).head('blobs/normal')).rejects.toThrow('503');
+    expect(unavailable).toHaveBeenCalledOnce();
+  });
+  it('空对象只接受标准的零大小范围响应，其他 416 不能当作空文件', async () => {
+    const empty = new CosStorage(connection, secret, async request => request.method === 'HEAD' ? response('', 403) : response('', 416, { 'content-range': 'bytes */0' }));
+    expect(await empty.head('blobs/empty')).toEqual({ size: 0 });
+    const invalid = new CosStorage(connection, secret, async request => request.method === 'HEAD' ? response('', 403) : response('', 416));
+    await expect(invalid.head('blobs/invalid')).rejects.toThrow('416');
   });
   it('日志 403 保留安全的 XML 请求编号，HTML 拒绝页不被推断为权限不足', async () => {
     const cos = new CosStorage(connection, secret, async () => response('<Error><Code>AccessDenied</Code><RequestId>request-123</RequestId><Message>敏感正文</Message></Error>', 403));

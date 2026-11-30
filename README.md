@@ -1,8 +1,8 @@
 # COS 云仓库
 
-通过腾讯云 COS 私有存储桶，在 Windows 与 iPad 的 Obsidian 仓库之间手动同步笔记和附件。当前版本为 **0.1.3 手动同步测试版**，不需要额外服务器。
+通过腾讯云 COS 私有存储桶，在 Windows 与 iPad 的 Obsidian 仓库之间手动同步笔记和附件。当前版本为 **0.1.4 手动同步测试版**，不需要额外服务器。
 
-[GitHub 仓库](https://github.com/www-s-y/obsidian-cos-console) · [下载安装文件](https://github.com/www-s-y/obsidian-cos-console/releases/tag/0.1.3)
+[GitHub 仓库](https://github.com/www-s-y/obsidian-cos-console) · [下载安装文件](https://github.com/www-s-y/obsidian-cos-console/releases/tag/0.1.4)
 
 ## 已实现的功能
 
@@ -12,6 +12,7 @@
 - 普通 Markdown 的保守三方合并；同段冲突、删除与修改并发、附件冲突进入冲突中心。
 - 云端目录浏览、搜索、完整分支历史、文本差异、历史下载、删除恢复与手动合并。
 - 中文控制台、明暗主题、触控布局、脱敏诊断导出。
+- Agent 可直接读取自动生成的完整自检报告，通过本地命令请求只读云端核对，不需要操作开发者窗口或读取密钥。
 
 ## 安装与首次使用
 
@@ -19,7 +20,7 @@
 
 ### Windows 安装
 
-1. 从 [0.1.3 发布页](https://github.com/www-s-y/obsidian-cos-console/releases/tag/0.1.3) 下载 `cos-cloud-console-0.1.3.zip`，解压出 `cos-cloud-console` 文件夹。
+1. 从 [0.1.4 发布页](https://github.com/www-s-y/obsidian-cos-console/releases/tag/0.1.4) 下载 `cos-cloud-console-0.1.4.zip`，解压出 `cos-cloud-console` 文件夹。
 2. 将文件夹放入你的笔记仓库 `.obsidian/plugins/`。使用自定义配置目录时，替换 `.obsidian`。
 3. 确认结构为 `.obsidian/plugins/cos-cloud-console/main.js`、`manifest.json`、`styles.css`。
 4. 在 Obsidian「设置 → 第三方插件」中允许第三方插件，刷新插件列表并启用「COS 云仓库」。
@@ -31,7 +32,7 @@
 对于未进入 Obsidian 社区目录的插件，推荐使用社区插件 **BRAT** 安装 GitHub 发布版：
 
 1. 在 iPad 的 Obsidian 社区插件目录安装并启用 **Obsidian42 - BRAT**。
-2. 打开 BRAT 设置，选择 **Add beta plugin**，填入 `https://github.com/www-s-y/obsidian-cos-console`。版本可选最新版本或 `0.1.3`。
+2. 打开 BRAT 设置，选择 **Add beta plugin**，填入 `https://github.com/www-s-y/obsidian-cos-console`。版本可选最新版本或 `0.1.4`。
 3. 安装完成后，在 Obsidian 第三方插件设置中启用「COS 云仓库」。
 4. 在插件设置导入 PC 导出的连接信息，填写本设备的 SecretId 和 SecretKey，选择「加入现有仓库」。
 5. 点击「立即同步」接收 PC 已上传的笔记。iPad 仓库可为空；若已有同名且内容不同的笔记，插件保留双方，等待手动处理。
@@ -40,7 +41,7 @@
 
 ### 升级与日常使用
 
-两端建议升级到 0.1.3：BRAT 检查并安装更新，或在 Windows 关闭插件后替换 `main.js`、`manifest.json`、`styles.css`，再重新启用。沿用原来的桶、前缀、仓库标识、密钥和本地数据库，**不要重新建立仓库、删除配置或清空缓存**。仍运行 0.1.0 的设备会继续轮询。0.1.3 与 0.1.2 的文件大小上限和协议相同，可先更新出现问题的 PC。
+两端建议升级到 0.1.4：BRAT 检查并安装更新，或在 Windows 关闭插件后替换 `main.js`、`manifest.json`、`styles.css`，再重新启用。沿用原来的桶、前缀、仓库标识、密钥和本地数据库，**不要重新建立仓库、删除配置或清空缓存**。仍运行 0.1.0 的设备会继续轮询。0.1.4 与 0.1.2、0.1.3 的文件大小上限和协议相同，可先更新出现问题的 PC。
 
 **上传大于 50 MiB 的附件前，先确认 PC 与 iPad 都使用 0.1.2 或更高版本。** 更旧版本仍按 50 MiB 校验，收到更大的版本记录时会停止接收。单文件上限为 100 MiB（104,857,600 字节），可容纳 80 MB 或 80 MiB 的 PDF；已有被大小限制跳过的文件，升级后点击「立即同步」会重新扫描。
 
@@ -62,7 +63,19 @@
 
 SecretKey 通过 Obsidian `SecretStorage` 保存，普通 `data.json` 只存其引用。连接信息不包含 SecretKey，每台设备单独输入。该设计不提供端到端加密，也不隔离同一 Obsidian 环境中的其他插件。
 
-检查连接会先查询不存在的随机探测对象，再写入并验证内容与元数据。插件不申请删除权限，探测对象会留在自己的 `probes/` 目录。检查通过只代表探测操作成功，实际同步可能在其他对象或请求上失败；0.1.3 的 HTTP 错误会显示请求方法、对象类别、脱敏标识和服务端提供的请求编号。
+检查连接会先查询不存在的随机探测对象，再写入并验证内容与元数据。插件不申请删除权限，探测对象会留在自己的 `probes/` 目录。检查通过只代表探测操作成功，实际同步可能在其他对象或请求上失败；HTTP 错误会显示请求方法、对象类别、脱敏标识和服务端提供的请求编号。
+
+## Agent 自检
+
+启动自动保存本地报告，不访问 COS。手动同步访问云端后失败，会只读核对设备登记和版本日志，再将完整索引、基线、队列、文件哈希及错误保存到 `COS 本地导出/*-Agent自检报告.json`。报告不含正文和密钥，路径脱敏，不参与同步。
+
+Windows 上，Agent 可直接执行以下命令核对本地文件和当前云端版本，无需启用 Obsidian 命令行功能：
+
+```powershell
+node scripts/inspect-vault.mjs "D:\你的笔记仓库" --refresh
+```
+
+目标仓库需打开且启用0.1.4。脚本也作为独立发布附件提供，仅在 Obsidian 外使用 Node.js；本地工具当前按默认 `.obsidian` 配置目录定位插件。省略 `--refresh` 时只读取本地文件和已有报告。自检不会上传笔记、推进游标、恢复版本或解决冲突；云端核对产生列举和读取请求，读取失败时不会判定两端没有冲突。说明见 [Agent 排错](docs/Agent排错.md)。
 
 ## 内容、历史与恢复
 

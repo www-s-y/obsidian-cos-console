@@ -31,7 +31,10 @@ async function fixture() {
   state.remote.objects.set('repository.json', jsonBytes({ schema: 1, vaultId: settings.vaultId }));
   const localId = uuid();
   const app = {
-    vault: { configDir: '.obsidian', on: (name: string, callback: EventCallback) => { events.set('vault:' + name, callback); } },
+    vault: {
+      configDir: '.obsidian', on: (name: string, callback: EventCallback) => { events.set('vault:' + name, callback); },
+      createBinary: async (path: string, bytes: ArrayBuffer) => { state.vault.edit(path, new Uint8Array(bytes)); },
+    },
     workspace: {
       on: (name: string, callback: EventCallback) => { events.set('workspace:' + name, callback); },
       onLayoutReady: (callback: () => void) => { ready = callback; },
@@ -64,6 +67,31 @@ describe('仅手动同步的网络边界', () => {
     expect(f.requestCount()).toBe(0);
     await vi.advanceTimersByTimeAsync(60_000);
     await f.plugin.engine!.idle(); expect(f.requestCount()).toBe(0);
+  });
+  it('启动不访问云端，手动同步失败后自动只读核对并保存完整 Agent 报告', async () => {
+    const f = await fixture();
+    await vi.waitFor(() => expect([...f.vault.files.keys()].some(path => path.endsWith('-Agent自检报告.json'))).toBe(true));
+    expect(f.requestCount()).toBe(0);
+    f.vault.edit('笔记.md', '受保护的笔记正文');
+    f.remote.failAfterPut = key => key.startsWith('blobs/');
+    await expect(f.plugin.syncNow()).rejects.toThrow('超时');
+    const paths = [...f.vault.files.keys()].filter(path => path.endsWith('-Agent自检报告.json'));
+    expect(paths).toHaveLength(2);
+    const reports = paths.map(path => JSON.parse(f.vault.text(path)));
+    const failure = reports.find(report => report.待传队列.length === 1);
+    expect(failure).toBeDefined(); expect(failure.云端核对.requested).toBe(true);
+    const serialized = JSON.stringify(failure);
+    expect(serialized).not.toContain('受保护的笔记正文'); expect(serialized).not.toContain('笔记.md');
+  });
+  it('Agent 协议入口只读查询并回传请求标识，不上传或推进游标', async () => {
+    const f = await fixture(); f.vault.edit('待传.md', '不应上传');
+    const before = await f.plugin.engine!.db.inspect(); const writes = f.calls[1].mock.calls.length;
+    const request = uuid();
+    await (f.plugin as unknown as { protocolHandlers: Map<string, (params: Record<string, string>) => unknown> }).protocolHandlers.get('cos-cloud-console-inspect')!({ request });
+    const reports = [...f.vault.files.keys()].filter(path => path.endsWith('-Agent自检报告.json')).map(path => JSON.parse(f.vault.text(path)));
+    expect(reports.some(report => report.请求标识 === request && report.云端核对.requested === true)).toBe(true);
+    expect(f.calls[1].mock.calls.length).toBe(writes); expect(await f.plugin.engine!.db.inspect()).toEqual(before);
+    expect([...f.remote.objects.keys()].some(key => key.startsWith('blobs/'))).toBe(false);
   });
 
   it('编辑、重命名、回到前台和联网均不自动访问 COS', async () => {

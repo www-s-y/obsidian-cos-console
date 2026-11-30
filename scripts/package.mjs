@@ -14,6 +14,10 @@ for (const file of ['main.js', 'manifest.json', 'styles.css']) {
   checksums.push(createHash('sha256').update(bytes).digest('hex') + '  ' + file);
 }
 entries[manifest.id + '/安装说明.md'] = new Uint8Array(await readFile('README.md'));
+const inspector = new Uint8Array(await readFile('scripts/inspect-vault.mjs'));
+entries[manifest.id + '/工具/inspect-vault.mjs'] = inspector;
+await writeFile('dist/inspect-vault.mjs', inspector);
+checksums.push(createHash('sha256').update(inspector).digest('hex') + '  inspect-vault.mjs');
 let licenses = '# 第三方许可\n\n以下为发布包所用依赖的原始许可文本，按上游要求保留。\n';
 const lock = JSON.parse(await readFile('package-lock.json', 'utf8'));
 for (const [root, metadata] of Object.entries(lock.packages)) {

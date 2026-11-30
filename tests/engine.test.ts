@@ -1,8 +1,28 @@
 import { describe, expect, it } from 'vitest';
 import { client, MemoryStorage, MemoryVault, pair } from './helpers';
 import { hash, sequenceKey } from '../src/util';
+import { buffer } from '../src/util';
+import { CosStorage, type HttpResponse } from '../src/cos';
 
 describe('同步协议与内容保护', () => {
+  it('HEAD 持续 403 时，合法单字节读取仍可完成笔记和空文件的双向传输', async () => {
+    const remote = new MemoryStorage();
+    const cos = new CosStorage({ bucket: 'test-1250000000', region: 'ap-shanghai', prefix: 'obsidian', vaultId: 'test-vault-00000000', secretId: 'fake-id', secretRef: '' }, 'fake-key', async request => {
+      const result: HttpResponse = { status: 403, headers: {}, data: new ArrayBuffer(0) };
+      if (request.method === 'HEAD') return result;
+      const key = decodeURIComponent(new URL(request.url).pathname).slice(cos.root.length + 1);
+      const bytes = remote.objects.get(key);
+      if (!bytes) return { ...result, status: 404 };
+      return bytes.byteLength ? { status: 206, headers: { 'content-range': `bytes 0-0/${bytes.byteLength}` }, data: buffer(bytes.slice(0, 1)) }
+        : { ...result, status: 416, headers: { 'content-range': 'bytes */0' } };
+    });
+    remote.head = key => cos.head(key);
+    const a = await client(remote); const b = await client(remote);
+    a.vault.edit('笔记.md', '完整内容'); a.vault.edit('空文件.md', ''); await a.engine.sync(); await b.engine.sync();
+    expect(b.vault.text('笔记.md')).toBe('完整内容'); expect(b.vault.text('空文件.md')).toBe('');
+    b.vault.edit('笔记.md', '接收端追加'); await b.engine.sync(); await a.engine.sync();
+    expect(a.vault.text('笔记.md')).toBe('接收端追加'); expect(a.engine.conflicts()).toHaveLength(0);
+  });
   it('首次接入按内容匹配，并同步增删改及空文件夹', async () => {
     const { a, b } = await pair();
     expect(b.vault.text('笔记.md')).toBe(a.vault.text('笔记.md'));

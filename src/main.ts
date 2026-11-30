@@ -20,6 +20,7 @@ export default class CosConsolePlugin extends Plugin implements ConsoleHost {
   private lockTask?: Promise<unknown>;
   private connecting = false;
   private unloaded = false;
+  private reportTask: Promise<unknown> = Promise.resolve();
 
   async onload(): Promise<void> {
     const saved = await this.loadData() as Partial<Settings> | null;
@@ -32,7 +33,12 @@ export default class CosConsolePlugin extends Plugin implements ConsoleHost {
     this.addCommand({ id: 'open-console', name: '打开云仓库控制台', callback: () => void this.openConsole() });
     this.addCommand({ id: 'sync-now', name: '立即同步', callback: () => void this.syncNow().catch(error => this.report(error)) });
     this.addCommand({ id: 'export-diagnostics', name: '导出脱敏诊断', callback: () => void this.exportDiagnostics().catch(error => this.report(error)) });
+    this.addCommand({ id: 'inspect-repository', name: '只读核对云端并导出 Agent 自检', callback: () => void this.exportDiagnostics().catch(error => this.report(error)) });
     this.addCommand({ id: 'connection-info', name: '显示另一设备的连接信息', callback: () => this.connectionInfo() });
+    this.registerObsidianProtocolHandler('cos-cloud-console-inspect', params => {
+      const requestId = /^[a-f0-9-]{36}$/u.test(params.request ?? '') ? params.request : undefined;
+      return this.writeAgentReport(true, requestId).catch(error => this.report(error));
+    });
     this.statusEl = this.addStatusBarItem();
     const dirty = (path: string): void => {
       if (excluded(path, this.app.vault.configDir)) return;
@@ -72,8 +78,10 @@ export default class CosConsolePlugin extends Plugin implements ConsoleHost {
     const vaultId = this.settings.vaultId;
     if (!engine || !remote) throw new Error('请先在插件设置中连接 COS 仓库');
     if (engine.status.busy) return engine.idle();
+    let contactedCloud = false;
     const task = (async () => {
       await saveOpenEditors(this.app);
+      contactedCloud = true;
       await repositoryMarker(remote, vaultId, false);
       await engine.sync();
     })();
@@ -82,6 +90,7 @@ export default class CosConsolePlugin extends Plugin implements ConsoleHost {
       await task; this.lastError = undefined;
     } catch (error) {
       this.lastError = errorMessage(error); this.emit();
+      await this.saveAutomaticReport(contactedCloud);
       throw error;
     } finally {
       this.manualSync = undefined; this.emit();
@@ -127,10 +136,12 @@ export default class CosConsolePlugin extends Plugin implements ConsoleHost {
       this.engine = new SyncEngine(db, remote, new ObsidianVault(this.app), this.app.vault.configDir, this.emit);
       await this.engine.load(); this.lastError = undefined; this.emit();
       if (this.unloaded) await this.stop();
+      else void this.saveAutomaticReport();
     } catch (error) { await this.stop(); throw error; }
   }
   private async stop(): Promise<void> {
     await this.manualSync?.catch(() => {});
+    await this.reportTask;
     const engine = this.engine; this.engine = undefined; this.remote = undefined;
     try { await engine?.close(); }
     finally { this.releaseLock?.(); this.releaseLock = undefined; await this.lockTask; this.lockTask = undefined; }
@@ -207,9 +218,26 @@ export default class CosConsolePlugin extends Plugin implements ConsoleHost {
     const path = await this.exportFile(revision.path.split('/').pop()!, bytes); new Notice(`历史文件已导出至 ${path}`, 8000);
   }
   async exportDiagnostics(): Promise<void> {
+    const path = await this.writeAgentReport(true);
+    new Notice(`只读自检已导出至 ${path}，包含版本关系、队列与文件哈希；不含密钥或笔记正文`, 8000);
+  }
+  async inspectRepository(inspectCloud = false): Promise<Record<string, unknown>> {
     if (!this.engine) throw new Error('请连接仓库后再导出诊断');
-    await this.engine.idle();
-    const path = await this.exportFile('同步诊断.json', encode(JSON.stringify(this.engine.diagnostics(this.lastError), null, 2)));
-    new Notice(`诊断已导出至 ${path}，默认不含密钥或笔记正文`, 8000);
+    const engine = this.engine;
+    const report = await engine.inspect(inspectCloud);
+    report.诊断 = engine.diagnostics(this.lastError);
+    return report;
+  }
+  private async writeAgentReport(inspectCloud: boolean, requestId?: string): Promise<string> {
+    const report = await this.inspectRepository(inspectCloud);
+    if (requestId) report.请求标识 = requestId;
+    return this.exportFile('Agent自检报告.json', encode(JSON.stringify(report, null, 2)));
+  }
+  private saveAutomaticReport(inspectCloud = false): Promise<unknown> {
+    const task = this.reportTask.then(() => this.writeAgentReport(inspectCloud)).catch(error => {
+      new Notice(`Agent 自检报告保存失败：${errorMessage(error)}；请保留原同步错误和队列`, 8000);
+    });
+    this.reportTask = task;
+    return task;
   }
 }

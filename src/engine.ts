@@ -3,6 +3,7 @@ import { MAX_FILE_SIZE, PROTOCOL } from './types';
 import { RepositoryDB } from './database';
 import { parseJSON, parseJournal, RevisionGraph, validateRevision } from './protocol';
 import { safeMerge } from './merge';
+import { inspectRepository } from './audit';
 import { decode, encode, errorMessage, excluded, hash, isChild, jsonBytes, LocalChangedError, pathError, pathKey, pauseUI, same, sequenceKey, uuid } from './util';
 
 export class SyncEngine {
@@ -44,6 +45,14 @@ export class SyncEngine {
     void this.db.setMeta('moves', [...this.moves]).catch(error => { this.status.error = errorMessage(error); this.log('移动记录保存失败', this.status.error); this.changed(); });
   }
   async idle(): Promise<void> { await this.tail; }
+  inspect(inspectCloud = false): Promise<Record<string, unknown>> {
+    const task = this.tail.then(() => {
+      if (this.stopped) throw new Error('同步引擎已停止');
+      return inspectRepository(this, this.vault, this.remote, this.configDir, inspectCloud);
+    });
+    this.tail = task.catch(() => {});
+    return task;
+  }
   async close(): Promise<void> { this.stopped = true; await this.tail; this.db.close(); }
 
   private log(event: string, detail?: string): void {
@@ -491,7 +500,7 @@ export class SyncEngine {
 
   diagnostics(operationError?: string): unknown {
     const report = {
-      插件版本: '0.1.3', 协议版本: PROTOCOL, 生成时间: new Date().toISOString(),
+      插件版本: '0.1.4', 协议版本: PROTOCOL, 生成时间: new Date().toISOString(),
       操作错误: operationError ? errorMessage(operationError) : undefined,
       本地设备: this.db.device.id, 版本数量: this.graph.revisions.size,
       状态: { ...this.status, issues: this.status.issues.map(i => ({ 标识: hash(encode(i.path ?? i.key)), 信息: i.message })) },
@@ -500,12 +509,16 @@ export class SyncEngine {
     };
     const paths = new Set([...this.graph.revisions.values()].map(r => r.path));
     for (const issue of this.status.issues) if (issue.path) paths.add(issue.path);
-    let redacted = JSON.stringify(report);
-    for (const path of [...paths].sort((a, b) => b.length - a.length)) if (path) {
-      const replacement = `[路径:${hash(encode(path)).slice(0, 12)}]`;
-      redacted = redacted.split(JSON.stringify(path).slice(1, -1)).join(replacement);
-    }
-    return JSON.parse(redacted) as unknown;
+    const redact = (value?: string): string | undefined => {
+      if (!value) return value;
+      for (const path of [...paths].sort((a, b) => b.length - a.length)) if (path) value = value.split(path).join(`[路径:${hash(encode(path)).slice(0, 12)}]`);
+      return value;
+    };
+    return {
+      ...report, 操作错误: redact(report.操作错误),
+      状态: { ...report.状态, error: redact(report.状态.error), issues: report.状态.issues.map(i => ({ ...i, 信息: redact(i.信息) })) },
+      日志: report.日志.map(t => ({ ...t, detail: ['错误', '移动记录保存失败'].includes(t.event) ? redact(t.detail) : t.detail })),
+    };
   }
 }
 

@@ -1,7 +1,7 @@
 import { md5 } from '@noble/hashes/legacy.js';
 import { XMLParser } from 'fast-xml-parser';
 import type { Connection, ObjectPage, ObjectStorage } from './types';
-import { buffer, encode, hash, validateConnection } from './util';
+import { buffer, encode, errorMessage, hash, validateConnection } from './util';
 import { cosAuthorization, cosEncode } from './signature';
 
 export interface HttpRequest {
@@ -15,6 +15,10 @@ export type Transport = (request: HttpRequest) => Promise<HttpResponse>;
 
 const parser = new XMLParser({ ignoreAttributes: true, parseTagValue: false, isArray: name => name === 'Contents' });
 
+class CosHttpError extends Error {
+  constructor(message: string, readonly status: number) { super(message); }
+}
+
 export class CosStorage implements ObjectStorage {
   readonly root: string;
   private clockOffset = 0;
@@ -25,13 +29,14 @@ export class CosStorage implements ObjectStorage {
     this.root = `${connection.prefix}/${connection.vaultId}/`;
   }
 
-  private async request(method: 'GET' | 'HEAD' | 'PUT', key: string | null, query: Record<string, string> = {}, data?: Uint8Array, retryClock = true): Promise<HttpResponse> {
+  private async request(method: 'GET' | 'HEAD' | 'PUT', key: string | null, query: Record<string, string> = {}, data?: Uint8Array, retryClock = true, range?: string): Promise<HttpResponse> {
     const pathname = key === null ? '/' : '/' + this.root + key;
     const hostname = `${this.connection.bucket}.cos.${this.connection.region}.myqcloud.com`;
-    const timeoutMs = key?.startsWith('blobs/') && method !== 'HEAD' ? 600_000 : 30_000;
+    const timeoutMs = key?.startsWith('blobs/') && method !== 'HEAD' && !range ? 600_000 : 30_000;
     const category = key === null ? '对象列表' : key === 'repository.json' ? '仓库标记' : key.startsWith('blobs/') ? '内容快照' : key.startsWith('journals/') ? '版本日志' : key.startsWith('devices/') ? '设备信息' : key.startsWith('probes/') ? '连接探测' : '其他对象';
     const context = `${method}／${category}；对象标识：${hash(encode(key ?? query.prefix ?? '')).slice(0, 12)}`;
     const headers: Record<string, string> = { host: hostname };
+    if (range) headers.Range = range;
     if (data) {
       headers['Content-Type'] = 'application/octet-stream';
       headers['Content-MD5'] = btoa(String.fromCharCode(...md5(data)));
@@ -56,6 +61,7 @@ export class CosStorage implements ObjectStorage {
     const serverDate = Object.entries(response.headers).find(([key]) => key.toLowerCase() === 'date')?.[1];
     if (serverDate && Number.isFinite(Date.parse(serverDate))) this.clockOffset = Date.parse(serverDate) - Date.now();
     if (response.status === 404) return response;
+    if (range && response.status === 416 && Object.entries(response.headers).some(([key, value]) => key.toLowerCase() === 'content-range' && value === 'bytes */0')) return response;
     if (response.status < 200 || response.status >= 300) {
       let code = '';
       let xmlRequestId: unknown;
@@ -64,13 +70,13 @@ export class CosStorage implements ObjectStorage {
         code = String(detail?.Code ?? ''); xmlRequestId = detail?.RequestId;
       } catch { /* HEAD 或代理拒绝响应可能没有 XML 正文。 */ }
       if (retryClock && serverDate && ['RequestTimeTooSkewed', 'RequestExpired', 'SignatureDoesNotMatch'].includes(code)) {
-        return this.request(method, key, query, data, false);
+        return this.request(method, key, query, data, false, range);
       }
       const safeCode = /^[a-z0-9_-]{1,80}$/iu.test(code) ? code : 'RequestFailed';
       const requestId = Object.entries(response.headers).find(([key]) => key.toLowerCase() === 'x-cos-request-id')?.[1] ?? xmlRequestId;
       const safeRequestId = typeof requestId === 'string' && /^[a-z0-9+/=_-]{1,160}$/iu.test(requestId) ? requestId : '未提供';
       const server = Object.entries(response.headers).find(([key]) => key.toLowerCase() === 'server')?.[1];
-      throw new Error(`COS 请求失败（${response.status}，${safeCode}）；${context}；请求编号：${safeRequestId}；服务标识：${server?.toLowerCase() === 'tencent-cos' ? '腾讯云 COS' : '未确认'}`);
+      throw new CosHttpError(`COS 请求失败（${response.status}，${safeCode}）；${context}；请求编号：${safeRequestId}；服务标识：${server?.toLowerCase() === 'tencent-cos' ? '腾讯云 COS' : '未确认'}`, response.status);
     }
     return response;
   }
@@ -84,11 +90,31 @@ export class CosStorage implements ObjectStorage {
     if (response.status === 404) throw new Error('存储桶不存在或地域不匹配');
   }
   async head(key: string): Promise<{ size: number } | null> {
-    const response = await this.request('HEAD', key);
+    let response: HttpResponse;
+    let ranged = false;
+    try { response = await this.request('HEAD', key); }
+    catch (error) {
+      if (!(error instanceof CosHttpError) || error.status !== 403) throw error;
+      // HEAD 没有错误正文；通过独立授权的单字节读取确认元数据，不能把 403 当成不存在。
+      try { response = await this.request('GET', key, {}, undefined, true, 'bytes=0-0'); ranged = true; }
+      catch (readError) { throw new Error(`单字节查询失败：${errorMessage(readError)}；原 HEAD 错误：${error.message}`); }
+    }
     if (response.status === 404) return null;
+    if (ranged) {
+      const range = Object.entries(response.headers).find(([key]) => key.toLowerCase() === 'content-range')?.[1];
+      if (response.status === 416 && range === 'bytes */0') return { size: 0 };
+      if (response.status === 206) {
+        const match = /^bytes 0-0\/([1-9]\d*)$/u.exec(range ?? '');
+        const size = Number(match?.[1]);
+        if (!match || !Number.isSafeInteger(size) || response.data.byteLength !== 1) throw new Error('COS 单字节查询返回的范围或大小无效，未继续同步');
+        return { size };
+      }
+      if (response.status !== 200) throw new Error('COS 单字节查询返回了无效状态，未继续同步');
+    }
     const raw = Object.entries(response.headers).find(([key]) => key.toLowerCase() === 'content-length')?.[1];
     const size = Number(raw);
     if (raw === undefined || !Number.isSafeInteger(size) || size < 0) throw new Error('COS 未返回有效的对象大小');
+    if (ranged && response.data.byteLength !== size) throw new Error('COS 完整响应的大小与正文不符，未继续同步');
     return { size };
   }
   async list(prefix: string, marker?: string): Promise<ObjectPage> {
