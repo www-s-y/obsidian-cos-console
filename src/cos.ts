@@ -36,6 +36,7 @@ export class CosStorage implements ObjectStorage {
     const category = key === null ? '对象列表' : key === 'repository.json' ? '仓库标记' : key.startsWith('blobs/') ? '内容快照' : key.startsWith('journals/') ? '版本日志' : key.startsWith('devices/') ? '设备信息' : key.startsWith('probes/') ? '连接探测' : '其他对象';
     const context = `${method}／${category}；对象标识：${hash(encode(key ?? query.prefix ?? '')).slice(0, 12)}`;
     const headers: Record<string, string> = { host: hostname };
+    if (method !== 'PUT') headers['Cache-Control'] = 'no-cache, no-store';
     if (range) headers.Range = range;
     if (data) {
       headers['Content-Type'] = 'application/octet-stream';
@@ -59,24 +60,28 @@ export class CosStorage implements ObjectStorage {
       ]);
     } finally { clearTimeout(timeout); }
     const serverDate = Object.entries(response.headers).find(([key]) => key.toLowerCase() === 'date')?.[1];
-    if (serverDate && Number.isFinite(Date.parse(serverDate))) this.clockOffset = Date.parse(serverDate) - Date.now();
     if (response.status === 404) return response;
     if (range && response.status === 416 && Object.entries(response.headers).some(([key, value]) => key.toLowerCase() === 'content-range' && value === 'bytes */0')) return response;
     if (response.status < 200 || response.status >= 300) {
       let code = '';
       let xmlRequestId: unknown;
+      let expiredMessage = false;
       try {
         const detail = parser.parse(new TextDecoder().decode(response.data.slice(0, 65_536))).Error;
         code = String(detail?.Code ?? ''); xmlRequestId = detail?.RequestId;
+        expiredMessage = typeof detail?.Message === 'string' && /^request (?:has )?expired[.!]?$/iu.test(detail.Message.trim());
       } catch { /* HEAD 或代理拒绝响应可能没有 XML 正文。 */ }
-      if (retryClock && serverDate && ['RequestTimeTooSkewed', 'RequestExpired', 'SignatureDoesNotMatch'].includes(code)) {
+      const clockError = ['RequestTimeTooSkewed', 'RequestExpired', 'Request has expired'].includes(code) || (code === 'AccessDenied' && expiredMessage);
+      // 成功响应可能来自缓存，或在大文件传输数分钟前生成，不能据此校时。
+      if (retryClock && response.status === 403 && clockError && serverDate && Number.isFinite(Date.parse(serverDate))) {
+        this.clockOffset = Date.parse(serverDate) - Date.now();
         return this.request(method, key, query, data, false, range);
       }
       const safeCode = /^[a-z0-9_-]{1,80}$/iu.test(code) ? code : 'RequestFailed';
       const requestId = Object.entries(response.headers).find(([key]) => key.toLowerCase() === 'x-cos-request-id')?.[1] ?? xmlRequestId;
       const safeRequestId = typeof requestId === 'string' && /^[a-z0-9+/=_-]{1,160}$/iu.test(requestId) ? requestId : '未提供';
       const server = Object.entries(response.headers).find(([key]) => key.toLowerCase() === 'server')?.[1];
-      throw new CosHttpError(`COS 请求失败（${response.status}，${safeCode}）；${context}；请求编号：${safeRequestId}；服务标识：${server?.toLowerCase() === 'tencent-cos' ? '腾讯云 COS' : '未确认'}`, response.status);
+      throw new CosHttpError(`COS 请求失败（${response.status}，${safeCode}）；${context}；请求编号：${safeRequestId}；服务标识：${server?.toLowerCase() === 'tencent-cos' ? '腾讯云 COS' : '未确认'}${clockError ? '；拒绝原因：签名时间无效或已过期' : ''}`, response.status);
     }
     return response;
   }

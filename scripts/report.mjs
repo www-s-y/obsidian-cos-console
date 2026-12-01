@@ -6,13 +6,14 @@ const scale = assertions.filter(test => test.fullName.includes('一万文件') |
 const details = scale.map(test => `- ${test.fullName}：${test.status === 'passed' ? '通过' : test.status}，约 ${Math.round(test.duration ?? 0)} 毫秒。`).join('\n');
 const content = `# 验收记录
 
-日期：2026-11-30。版本：${manifest.version} 手动同步测试版。
+日期：2026-12-01。版本：${manifest.version} 手动同步测试版。
 
 ## 自动化验证
 
 - 环境：Windows，Node.js ${process.version}，内存对象存储、模拟 Obsidian 宿主与文件系统及 IndexedDB 实现。
 - 共 ${report.numTotalTests} 项：${report.numPassedTests} 项通过、${report.numPendingTests} 项跳过、${report.numFailedTests} 项失败。
 - TypeScript 严格类型检查通过。
+- 时钟回归覆盖成功响应旧Date、六分钟大附件读取、反复读取缓存仓库标记后列举、明确签名过期校正一次、校正仍失败时停止、无效Date和普通权限拒绝不重试。请求禁用读取缓存，校时重试沿用原对象和正文。
 - HEAD 403 兼容读取覆盖合法单字节范围、80 MiB 总大小、零字节对象、GET 404、双方403、非法范围、多字节错误响应和正常HEAD不额外读取；同步引擎回归验证笔记及空文件的双向传输。
 - Agent 自检覆盖只读数据库快照、完整索引与队列、路径及正文脱敏、不推进游标、云端多分支、分页失败、本地未捕获编辑、缺失文件、自动报告和带请求标识的协议查询入口。
 - 修复单字母路径替换破坏诊断JSON或哈希的问题，验证英文字母路径下的诊断可用性。
@@ -46,8 +47,9 @@ ${details}
 
 - 用户已反馈早期版本的 iPad 同步成功，这是用户实测反馈，不代表 ${manifest.version} 的大附件已验收。
 - 真实 COS REST 集成测试因未提供专用测试环境变量而跳过。
-- 用户现场的403已定位到内容快照HEAD，提供的策略包含HeadObject与目标前缀；仍缺少现场单字节GET结果，不能声称已经查明该服务端拒绝的根因。
-- Agent 命令脚本已对用户授权的本地目录执行哈希检查，未向真实COS写入对象。URI查询、完整报告和HEAD兼容路径通过模拟宿主验证，尚未在真实Obsidian运行实例中完成验收。
+- 0.1.4现场已通过协议接口读取自检：115个本地文件、无本地与基线差异、无待传版本、无已观察到的版本分叉；云端设备及日志列举返回403 AccessDenied，因此不能确认完整云端版本关系。
+- 成功响应Date导致错误校时的代码缺陷已通过回归复现并修复；现场响应没有足够信息，不能把它认定为所有403的唯一原因。0.1.5尚待用户环境更新后核对。
+- Agent命令和URI查询已在用户真实Obsidian运行环境执行，只读请求失败时报告如实保留错误，未向真实COS写入对象；完整云端核对和HEAD兼容路径尚无成功的实机验收证据。
 - ${manifest.version} 的 Windows Obsidian 真实文件接口，以及 2018 款 11 英寸 iPad Pro 上 80 MB PDF 的内存占用和真实 COS 上传下载尚未完成受控实机验收。
 - 长期增长的历史数据及满配 5 GB 仓库尚未执行压力验收。
 

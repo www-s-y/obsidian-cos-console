@@ -12,6 +12,77 @@ const escape = (value: string): string => encodeURIComponent(value).replace(/[!'
 afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); });
 
 describe('COS 原生 REST 传输', () => {
+  it('成功读取返回旧 Date 时不会把下一次签名时间拨回过去', async () => {
+    vi.useFakeTimers(); vi.setSystemTime(new Date('2026-11-30T14:22:00Z'));
+    const requests: HttpRequest[] = [];
+    const cos = new CosStorage(connection, secret, async request => {
+      requests.push(request);
+      return response('内容', 200, { date: 'Mon, 30 Nov 2026 10:00:00 GMT', 'content-length': '6' });
+    });
+    await cos.get('repository.json'); await cos.head('blobs/current');
+    const start = Number(new URLSearchParams(requests[1].headers.Authorization).get('q-sign-time')!.split(';')[0]);
+    expect(Math.abs(start - Date.now() / 1000)).toBeLessThan(3);
+    expect(requests[0].headers['Cache-Control']).toBe('no-cache, no-store');
+    expect(requests[1].headers['Cache-Control']).toBe('no-cache, no-store');
+  });
+  it('大附件读取耗时六分钟时，响应 Date 不会导致后续元数据签名过期', async () => {
+    vi.useFakeTimers(); vi.setSystemTime(new Date('2026-11-30T14:00:00Z'));
+    const date = new Date().toUTCString(); let captured!: HttpRequest;
+    const cos = new CosStorage(connection, secret, async request => {
+      if (request.method === 'GET') return new Promise(resolve => setTimeout(() => resolve(response('内容', 200, { date })), 360_000));
+      captured = request; return response('', 200, { 'content-length': '6' });
+    });
+    const task = cos.get('blobs/slow-clock'); await vi.advanceTimersByTimeAsync(360_000); await task;
+    await cos.head('blobs/next');
+    const start = Number(new URLSearchParams(captured.headers.Authorization).get('q-sign-time')!.split(';')[0]);
+    expect(Math.abs(start - Date.now() / 1000)).toBeLessThan(3);
+  });
+  it('只对明确的签名过期拒绝校正服务器时间并重试一次', async () => {
+    vi.useFakeTimers(); vi.setSystemTime(new Date('2026-11-30T16:00:00Z'));
+    const calls: HttpRequest[] = [];
+    const cos = new CosStorage(connection, secret, async request => {
+      calls.push(request);
+      if (calls.length === 1) return response('<Error><Code>AccessDenied</Code><Message>Request has expired</Message></Error>', 403, { date: 'Mon, 30 Nov 2026 14:00:00 GMT' });
+      return response('成功');
+    });
+    expect(decode((await cos.get('repository.json'))!)).toBe('成功'); expect(calls).toHaveLength(2);
+    const start = Number(new URLSearchParams(calls[1].headers.Authorization).get('q-sign-time')!.split(';')[0]);
+    expect(Math.abs(start - Date.parse('2026-11-30T14:00:00Z') / 1000)).toBeLessThan(3);
+  });
+  it('普通权限拒绝不会被当成时钟问题重试，上传不设置对象缓存属性', async () => {
+    const denied = vi.fn(async () => response('<Error><Code>AccessDenied</Code><Message>Access Denied.</Message></Error>', 403, { date: new Date().toUTCString() }));
+    await expect(new CosStorage(connection, secret, denied).get('journals/denied')).rejects.toThrow('AccessDenied');
+    expect(denied).toHaveBeenCalledOnce();
+    const write = new CosStorage(connection, secret, async request => { expect(request.headers['Cache-Control']).toBeUndefined(); return response(); });
+    await write.put('probes/no-cache-metadata', encode('内容'));
+  });
+  it('校时重试仍被拒绝时停止，不重复写入或泄漏错误正文', async () => {
+    const transport = vi.fn(async (_request: HttpRequest) => response('<Error><Code>RequestExpired</Code><Message>私人正文</Message></Error>', 403, { date: new Date().toUTCString() }));
+    await expect(new CosStorage(connection, secret, transport).put('journals/operation', encode('内容'))).rejects.toThrow('签名时间无效或已过期');
+    expect(transport).toHaveBeenCalledTimes(2);
+    const first = transport.mock.calls[0][0]; const retry = transport.mock.calls[1][0];
+    expect(retry.method).toBe(first.method); expect(retry.url).toBe(first.url); expect(retry.body).toEqual(first.body);
+    expect(retry.headers['Content-MD5']).toBe(first.headers['Content-MD5']);
+  });
+  it('过期响应没有有效 Date 时不盲目重试，也不接受签名不匹配为时钟错误', async () => {
+    const invalidDate = vi.fn(async () => response('<Error><Code>RequestExpired</Code></Error>', 403, { date: '无效日期' }));
+    await expect(new CosStorage(connection, secret, invalidDate).get('repository.json')).rejects.toThrow('RequestExpired'); expect(invalidDate).toHaveBeenCalledOnce();
+    const mismatch = vi.fn(async () => response('<Error><Code>SignatureDoesNotMatch</Code></Error>', 403, { date: new Date().toUTCString() }));
+    await expect(new CosStorage(connection, secret, mismatch).get('repository.json')).rejects.toThrow('SignatureDoesNotMatch'); expect(mismatch).toHaveBeenCalledOnce();
+  });
+  it('重复读取带旧日期的仓库标记后，后续列举仍使用当前签名且没有写入', async () => {
+    vi.useFakeTimers(); vi.setSystemTime(new Date('2026-11-30T18:00:00Z'));
+    const calls: string[] = [];
+    const cos = new CosStorage(connection, secret, async request => {
+      calls.push(request.method);
+      if (new URL(request.url).pathname.endsWith('/repository.json')) return response('{}', 200, { date: 'Mon, 30 Nov 2026 10:00:00 GMT' });
+      const end = Number(new URLSearchParams(request.headers.Authorization).get('q-sign-time')!.split(';')[1]);
+      if (end <= Date.now() / 1000) return response('<Error><Code>AccessDenied</Code></Error>', 403);
+      return response('<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>', 200, { date: new Date().toUTCString() });
+    });
+    for (let i = 0; i < 3; i++) { await cos.get('repository.json'); expect((await cos.list('devices/')).entries).toEqual([]); await vi.advanceTimersByTimeAsync(600_000); }
+    expect(calls).toHaveLength(6); expect(calls.every(method => method === 'GET')).toBe(true);
+  });
   it.each(['GET', 'PUT'] as const)('附件 %s 超过 30 秒仍可完成，签名覆盖等待时间', async method => {
     vi.useFakeTimers();
     let captured!: HttpRequest;

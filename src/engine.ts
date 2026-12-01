@@ -500,7 +500,7 @@ export class SyncEngine {
 
   diagnostics(operationError?: string): unknown {
     const report = {
-      插件版本: '0.1.4', 协议版本: PROTOCOL, 生成时间: new Date().toISOString(),
+      插件版本: '0.1.5', 协议版本: PROTOCOL, 生成时间: new Date().toISOString(),
       操作错误: operationError ? errorMessage(operationError) : undefined,
       本地设备: this.db.device.id, 版本数量: this.graph.revisions.size,
       状态: { ...this.status, issues: this.status.issues.map(i => ({ 标识: hash(encode(i.path ?? i.key)), 信息: i.message })) },
